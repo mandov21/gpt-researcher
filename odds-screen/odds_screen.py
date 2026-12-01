@@ -36,6 +36,8 @@ SPORTS = {
 # Tried in this order; the first one quoting both sides of a bet sets the fair price.
 SHARP_BOOKS = ["pinnacle", "circasports", "novig", "prophetx"]
 # Sharp + other books together stay at 10, which the API bills as one region.
+# Bets where all of these quote the same line and price it alike get highlighted.
+AGREE_BOOKS = ["pinnacle", "circasports"]
 OTHER_BOOKS = ["draftkings", "fanduel", "betmgm", "williamhill_us", "fanatics", "espnbet"]
 
 GAME_MARKETS = ["h2h", "spreads", "totals"]
@@ -157,8 +159,14 @@ def describe(market_key: str, description: str, side) -> str:
     return f"{description} {name}{line} {label}".strip()
 
 
-def score_event(event: dict, sharp_books, other_books, now, max_age_min):
-    """Yield one row per (bet side, other book) that the sharp side can price."""
+def score_event(event: dict, sharp_books, other_books, now, max_age_min,
+                agree_books=(), agree_tol=0.02):
+    """Yield one row per (bet side, other book) that the sharp side can price.
+
+    When every book in agree_books quotes the bet at the same line and their
+    no-vig probabilities are within agree_tol of each other, the row is marked
+    as agreed and the fair price is the average of those books.
+    """
     books = {b["key"]: book_groups(b) for b in event.get("bookmakers", [])}
     game = f"{event['away_team']} @ {event['home_team']}"
     start = parse_time(event["commence_time"])
@@ -166,7 +174,8 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min):
 
     for gkey in all_groups:
         market_key, description, _ = gkey
-        for sharp in sharp_books:
+        quotes = {}  # sharp book -> (sides, fair probabilities, age in minutes)
+        for sharp in dict.fromkeys(list(sharp_books) + list(agree_books)):
             sides = books.get(sharp, {}).get(gkey)
             if not sides:
                 continue
@@ -176,12 +185,26 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min):
                 continue
             fair = fair_probabilities(sides)
             if fair:
-                break
-        else:
+                quotes[sharp] = (sides, fair, age)
+        if not quotes:
             continue
 
+        sharp = next(book for book in list(sharp_books) + list(agree_books) if book in quotes)
+        sides, fair, age = quotes[sharp]
+        agreed, gap = False, None
+        if len(agree_books) >= 2 and all(book in quotes for book in agree_books):
+            fairs = [quotes[book][1] for book in agree_books]
+            common = set.intersection(*(set(f) for f in fairs))
+            if common:
+                gap = max(max(f[side] for f in fairs) - min(f[side] for f in fairs)
+                          for side in common)
+                agreed = gap <= agree_tol
+                if agreed:
+                    fair = {side: sum(f[side] for f in fairs) / len(fairs) for side in common}
+                    age = max(quotes[book][2] for book in agree_books)
+
         for book in other_books:
-            if book == sharp:
+            if book in quotes and (book == sharp or (agreed and book in agree_books)):
                 continue
             for side, (price, _) in books.get(book, {}).get(gkey, {}).items():
                 prob = fair.get(side)
@@ -195,6 +218,10 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min):
                     "market": market_key,
                     "sharp_book": sharp,
                     "sharp_price": sides[side][0],
+                    "sharp_prices": {b: quotes[b][0][side][0] for b in quotes
+                                     if side in quotes[b][0]},
+                    "agreed": agreed,
+                    "agree_gap": gap,
                     "sharp_age_min": age,
                     "fair_prob": prob,
                     "fair_price": 1 / prob,
@@ -204,10 +231,17 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min):
                 }
 
 
+def sharp_label(row, agree_books):
+    """'Pinnacle -120 / Circa -118' for agreed rows, else the single source."""
+    if row["agreed"]:
+        return " / ".join(f"{name(b)} {american(row['sharp_prices'][b])}" for b in agree_books)
+    return f"{name(row['sharp_book'])} {american(row['sharp_price'])}"
+
+
 def fetch_events(client, args, sport, now):
     """Return events with odds attached for one sport, game lines and/or props."""
     sport_key = SPORTS[sport]
-    bookmakers = ",".join(args.sharp + args.books)
+    bookmakers = ",".join(dict.fromkeys(args.sharp + args.agree + args.books))
     window = {
         "commenceTimeFrom": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "commenceTimeTo": (now + timedelta(hours=args.hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -245,42 +279,47 @@ def name(book: str) -> str:
     return BOOK_NAMES.get(book, book)
 
 
-def print_table(rows, local_tz):
-    headers = ["Edge", "Bet", "Game", "Start", "Book", "Price", "Sharp", "Sharp price", "Fair"]
+def print_table(rows, local_tz, agree_books):
+    headers = ["", "Edge", "Bet", "Game", "Start", "Book", "Price", "Sharp price", "Fair"]
     table = [[
+        "AGREE" if r["agreed"] else "",
         f"{r['edge'] * 100:+.1f}%",
         r["bet"][:54],
         r["game"][:40],
         r["start"].astimezone(local_tz).strftime("%a %H:%M"),
         name(r["book"]),
         american(r["price"]),
-        name(r["sharp_book"]),
-        american(r["sharp_price"]),
+        sharp_label(r, agree_books),
         f"{american(r['fair_price'])} ({r['fair_prob'] * 100:.1f}%)",
     ] for r in rows]
     widths = [max(len(h), *(len(line[i]) for line in table)) for i, h in enumerate(headers)]
+    color = sys.stdout.isatty()
     print("  ".join(h.ljust(w) for h, w in zip(headers, widths)))
     print("  ".join("-" * w for w in widths))
-    for line in table:
-        print("  ".join(cell.ljust(w) for cell, w in zip(line, widths)))
+    for r, line in zip(rows, table):
+        text = "  ".join(cell.ljust(w) for cell, w in zip(line, widths))
+        print(f"\033[1;30;43m{text}\033[0m" if color and r["agreed"] else text)
 
 
-def write_html(rows, path, generated, local_tz):
+def write_html(rows, path, generated, local_tz, agree_books):
     def cell(value, cls=""):
         return f'<td class="{cls}">{html.escape(str(value))}</td>'
 
     body = "\n".join(
-        "<tr>"
+        ('<tr class="agreed">' if r["agreed"] else "<tr>")
+        + cell("Agree" if r["agreed"] else "", "tag")
         + cell(f"{r['edge'] * 100:+.1f}%", "edge pos" if r["edge"] > 0 else "edge neg")
         + cell(r["bet"]) + cell(r["game"]) + cell(r["sport"])
         + cell(r["start"].astimezone(local_tz).strftime("%a %b %d %H:%M"))
         + cell(name(r["book"])) + cell(american(r["price"]), "num")
-        + cell(name(r["sharp_book"])) + cell(american(r["sharp_price"]), "num")
+        + cell(sharp_label(r, agree_books))
         + cell(f"{american(r['fair_price'])} ({r['fair_prob'] * 100:.1f}%)", "num")
         + cell(f"{r['sharp_age_min']:.0f} min", "num")
         + "</tr>"
         for r in rows
     )
+    agreed_count = sum(r["agreed"] for r in rows)
+    agree_names = " and ".join(name(b) for b in agree_books)
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -296,19 +335,25 @@ def write_html(rows, path, generated, local_tz):
   .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
   .edge {{ font-weight: 600; text-align: right; }}
   .pos {{ color: #0a7a33; }} .neg {{ color: #b3261e; }}
+  tr.agreed td {{ background: #fff3bf; }}
+  .tag {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #8a6100; }}
+  .swatch {{ display: inline-block; width: 12px; height: 12px; background: #fff3bf; border: 1px solid #d9b800; vertical-align: -1px; }}
   @media (prefers-color-scheme: dark) {{
     body {{ background: #161616; color: #e8e8e8; }} p {{ color: #aaa; }}
     table {{ background: #1e1e1e; }} th {{ background: #2a2a2a; }}
     th, td {{ border-color: #333; }} .pos {{ color: #4cc97a; }} .neg {{ color: #f28b82; }}
+    tr.agreed td {{ background: #4a3d00; }} .tag {{ color: #ffd95a; }}
+    .swatch {{ background: #4a3d00; border-color: #a88a00; }}
     input {{ background: #1e1e1e; color: inherit; border: 1px solid #444; }}
   }}
 </style></head><body>
 <h1>Sharp vs other books</h1>
 <p>{len(rows)} prices, generated {html.escape(generated)}. Edge is the expected return per $1 staked if the sharp book's no-vig price is right.</p>
+<p><span class="swatch"></span> {agreed_count} highlighted: {html.escape(agree_names)} quote the same line and agree on the fair price, and the other book is off.</p>
 <input id="q" placeholder="Filter by team, player, book...">
 <table id="t"><thead><tr>
-<th>Edge</th><th>Bet</th><th>Game</th><th>Sport</th><th>Start</th><th>Book</th><th>Price</th>
-<th>Sharp book</th><th>Sharp price</th><th>Fair price</th><th>Sharp line age</th>
+<th></th><th>Edge</th><th>Bet</th><th>Game</th><th>Sport</th><th>Start</th><th>Book</th><th>Price</th>
+<th>Sharp price</th><th>Fair price</th><th>Sharp line age</th>
 </tr></thead><tbody>
 {body}
 </tbody></table>
@@ -353,6 +398,14 @@ def main(argv=None):
                         help="smallest edge %% to show (default 1.0); use -100 for everything")
     parser.add_argument("--max-age", type=float, default=60,
                         help="ignore sharp lines older than this many minutes (default 60)")
+    parser.add_argument("--agree", type=csv_list, default=AGREE_BOOKS,
+                        help="highlight bets where these books quote the same line and "
+                             f"agree on the fair price (default {','.join(AGREE_BOOKS)})")
+    parser.add_argument("--agree-tol", type=float, default=2.0,
+                        help="how close their no-vig probabilities must be, in "
+                             "percentage points (default 2.0)")
+    parser.add_argument("--agree-only", action="store_true",
+                        help="show only the highlighted bets")
     parser.add_argument("--top", type=int, default=40, help="rows to print (default 40)")
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
@@ -375,12 +428,16 @@ def main(argv=None):
         events = fetch_events(client, args, sport, now)
         event_count += len(events)
         for event in events:
-            for row in score_event(event, args.sharp, args.books, now, args.max_age):
+            for row in score_event(event, args.sharp, args.books, now, args.max_age,
+                                   args.agree, args.agree_tol / 100):
                 rows.append(row)
                 sharp_seen[row["sharp_book"]] += 1
 
-    rows.sort(key=lambda r: r["edge"], reverse=True)
-    shown = [r for r in rows if r["edge"] * 100 >= args.min_edge]
+    rows.sort(key=lambda r: (r["agreed"], r["edge"]), reverse=True)
+    shown = [r for r in rows if r["edge"] * 100 >= args.min_edge
+             and (r["agreed"] or not args.agree_only)]
+    agreed_all = sum(r["agreed"] for r in rows)
+    agreed_shown = sum(r["agreed"] for r in shown)
 
     print(f"{event_count} games, {len(rows)} prices compared, "
           f"{len(shown)} at or above {args.min_edge:g}% edge.")
@@ -388,9 +445,12 @@ def main(argv=None):
         print("Fair price source: " + ", ".join(
             f"{name(book)} {count}" for book, count in sorted(sharp_seen.items(),
                                                               key=lambda kv: -kv[1])))
+    if len(args.agree) >= 2:
+        print(f"{' and '.join(name(b) for b in args.agree)} agree on {agreed_all} of those "
+              f"prices; {agreed_shown} of them are at or above {args.min_edge:g}% edge.")
     print(f"API credits used: {client.used}, remaining: {client.remaining}\n")
     if shown:
-        print_table(shown[: args.top], local_tz)
+        print_table(shown[: args.top], local_tz, args.agree)
         if len(shown) > args.top:
             print(f"... {len(shown) - args.top} more (raise --top or use --html)")
     elif not rows:
@@ -398,7 +458,7 @@ def main(argv=None):
 
     if args.html:
         write_html(shown, args.html, now.astimezone(local_tz).strftime("%Y-%m-%d %H:%M %Z"),
-                   local_tz)
+                   local_tz, args.agree)
         print(f"\nWrote {args.html}")
     return 0
 

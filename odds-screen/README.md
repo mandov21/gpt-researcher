@@ -18,6 +18,7 @@ python3 odds_screen.py --sports nba,nhl         # pick the sports
 python3 odds_screen.py --html report.html       # also write an HTML report
 python3 odds_screen.py --lines                  # add moneyline, spread, total
 python3 odds_screen.py --lines --no-props       # game lines only
+python3 odds_screen.py --agree-only             # only bets Pinnacle and Circa agree on
 python3 odds_screen.py --min-edge -100          # show every comparison, not just edges
 ```
 
@@ -37,6 +38,14 @@ Run `python3 odds_screen.py --help` for all options.
 
 The first sharp book that quotes both sides of a bet at the same line sets the
 fair price; the output names which one was used for each row.
+
+## Agreement highlighting
+
+A row is marked `AGREE` (and highlighted in the HTML report) when Pinnacle and
+Circa both quote the bet at the same line and their no-vig probabilities are
+within 2 percentage points. The fair price for those rows is the average of the
+two, and they sort to the top. Change the books with `--agree` and the
+tolerance with `--agree-tol`.
 
 ## API credits
 
