@@ -65,6 +65,30 @@ D below). It rates how far to believe the edge, not the chance the bet wins.
 Use `--sort trust` to rank by it and `--min-trust 65` to hide low-trust rows.
 The weights are a rule of thumb and have not been checked against results.
 
+## Closing line tracking
+
+Checks whether the trust score means anything by grading each flagged bet
+against the sharp price just before the game starts.
+
+```bash
+python3 odds_screen.py --log     # record the bets shown (first sighting of each)
+python3 clv.py close             # capture closing prices for games starting within 30 min
+python3 clv.py report            # CLV by trust grade, source, book and sport
+```
+
+Closing line value for a pick is `closing fair probability x price taken - 1`.
+A pick beat the close when that is above zero. If A-grade picks beat the close
+more often than C-grade picks, the trust score is working.
+
+- `clv.py close` only grades games that have not started. Run it shortly
+  before tip-off; `--within 60` widens the window.
+- `clv.py close --historical` fetches the last snapshot before the start for
+  games already under way. It is billed at 10 credits per prop type per game
+  instead of 1.
+- A pick whose line moved or was pulled has no comparable closing price and is
+  counted separately.
+- Picks are stored in `data/picks.jsonl` and closes in `data/closes.jsonl`.
+
 ## Consensus mode
 
 Pinnacle and Circa do not post college player props, so `--consensus` drops the

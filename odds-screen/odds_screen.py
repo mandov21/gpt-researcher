@@ -300,6 +300,11 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min,
                     "game": game,
                     "bet": describe(market_key, description, side),
                     "market": market_key,
+                    "event_id": event["id"],
+                    "sport_key": event["sport_key"],
+                    "description": description,
+                    "side": side[0],
+                    "point": side[1],
                     "sharp_book": sharp,
                     "sharp_price": sides[side][0],
                     "sharp_prices": {b: quotes[b][0][side][0] for b in quotes
@@ -362,6 +367,11 @@ def score_event_consensus(event: dict, books_list, now, max_age_min,
                     "game": game,
                     "bet": describe(market_key, description, side),
                     "market": market_key,
+                    "event_id": event["id"],
+                    "sport_key": event["sport_key"],
+                    "description": description,
+                    "side": side[0],
+                    "point": side[1],
                     "sharp_book": "consensus",
                     "sharp_price": 1 / prob,
                     "sharp_prices": {b: q[0][side][0] for b, q in others.items()
@@ -530,6 +540,60 @@ def write_html(rows, path, generated, local_tz, agree_books):
         handle.write(page)
 
 
+DEFAULT_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "picks.jsonl")
+
+
+def pick_id(row: dict) -> str:
+    return "|".join(str(row[k]) for k in
+                    ("event_id", "market", "description", "side", "point", "book"))
+
+
+def log_picks(rows, path, mode, now):
+    """Append rows not already in the log. Returns how many were new.
+
+    A pick is one bet at one book; only its first sighting is kept, so the
+    logged price is the one on offer when the screen first flagged it.
+    """
+    seen = set()
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            seen = {json.loads(line)["id"] for line in handle if line.strip()}
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    added = 0
+    with open(path, "a", encoding="utf-8") as handle:
+        for row in rows:
+            key = pick_id(row)
+            if key in seen:
+                continue
+            seen.add(key)
+            added += 1
+            handle.write(json.dumps({
+                "id": key,
+                "logged_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "mode": mode,
+                "event_id": row["event_id"],
+                "sport_key": row["sport_key"],
+                "sport": row["sport"],
+                "game": row["game"],
+                "start": row["start"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "market": row["market"],
+                "description": row["description"],
+                "side": row["side"],
+                "point": row["point"],
+                "bet": row["bet"],
+                "book": row["book"],
+                "price": row["price"],
+                "fair_prob": round(row["fair_prob"], 5),
+                "edge": round(row["edge"], 5),
+                "source": ("consensus" if mode == "consensus" else
+                           "Pinnacle + Circa agree" if row["agreed"] else row["sharp_book"]),
+                "agreed": row["agreed"],
+                "trust": row["trust"],
+                "grade": row["grade"],
+            }) + "\n")
+    return added
+
+
 def csv_list(value: str):
     return [item.strip() for item in value.split(",") if item.strip()]
 
@@ -577,6 +641,9 @@ def main(argv=None):
     parser.add_argument("--sort", choices=["edge", "trust"], default="edge",
                         help="edge: agreed rows first, then by edge (default); "
                              "trust: by trust score")
+    parser.add_argument("--log", nargs="?", const=DEFAULT_LOG, metavar="FILE",
+                        help="record the bets shown so clv.py can grade them against "
+                             "the closing line (default file data/picks.jsonl)")
     parser.add_argument("--top", type=int, default=40, help="rows to print (default 40)")
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
@@ -649,6 +716,10 @@ def main(argv=None):
         print("Not enough books quoted both sides of the same line for these games."
               if args.consensus else
               "No sharp book had a usable two-sided price for these games.")
+
+    if args.log:
+        added = log_picks(shown, args.log, "consensus" if args.consensus else "sharp", now)
+        print(f"\nLogged {added} new picks to {args.log} ({len(shown) - added} already logged)")
 
     if args.html:
         write_html(shown, args.html, now.astimezone(local_tz).strftime("%Y-%m-%d %H:%M %Z"),
