@@ -12,6 +12,7 @@ your key. Standard library only.
 from __future__ import annotations
 
 import argparse
+import gzip
 import html
 import json
 import os
@@ -624,6 +625,42 @@ def sharp_names(args) -> str:
     return ", ".join(names)
 
 
+DEFAULT_QUOTES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "quotes")
+
+
+def snapshot_quotes(events, directory):
+    """Save every book's over/under price on every prop line, one file per game.
+
+    Unlike the pick log this keeps the prices that were not flagged too, so
+    results.py can later check which books' prices matched what happened.
+    Re-running replaces a game's file, so it holds the latest pull before the start.
+    """
+    os.makedirs(directory, exist_ok=True)
+    saved = 0
+    for event in events:
+        rows = []
+        for bookmaker in event.get("bookmakers", []):
+            for gkey, sides in book_groups(bookmaker).items():
+                market_key, player, point = gkey
+                over, under = sides.get(("Over", point)), sides.get(("Under", point))
+                if not is_prop(market_key) or not over or not under:
+                    continue
+                rows.append({"m": market_key, "p": player, "pt": point, "b": bookmaker["key"],
+                             "o": over[0], "u": under[0], "t": over[1]})
+        if not rows:
+            continue
+        saved += len(rows)
+        with gzip.open(os.path.join(directory, event["id"] + ".json.gz"), "wt",
+                       encoding="utf-8") as fh:
+            json.dump({"event_id": event["id"], "sport_key": event["sport_key"],
+                       "sport": event["sport_title"],
+                       "game": f"{event['away_team']} @ {event['home_team']}",
+                       "away": event["away_team"], "home": event["home_team"],
+                       "start": event["commence_time"], "quotes": rows}, fh,
+                      separators=(",", ":"))
+    return saved
+
+
 def csv_list(value: str):
     return [item.strip() for item in value.split(",") if item.strip()]
 
@@ -677,6 +714,9 @@ def main(argv=None):
     parser.add_argument("--log", nargs="?", const=DEFAULT_LOG, metavar="FILE",
                         help="record the bets shown so clv.py can grade them against "
                              "the closing line (default file data/picks.jsonl)")
+    parser.add_argument("--snapshot", nargs="?", const=DEFAULT_QUOTES, metavar="DIR",
+                        help="save every book's price on every prop line so results.py can "
+                             "check the books against what happened (default data/quotes)")
     parser.add_argument("--top", type=int, default=40, help="rows to print (default 40)")
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
@@ -701,9 +741,12 @@ def main(argv=None):
     local_tz = datetime.now().astimezone().tzinfo
     rows, event_count, sharp_seen = [], 0, defaultdict(int)
 
+    snapshot_rows = 0
     for sport in args.sports:
         events = fetch_events(client, args, sport, now)
         event_count += len(events)
+        if args.snapshot:
+            snapshot_rows += snapshot_quotes(events, args.snapshot)
         for event in events:
             if args.consensus:
                 scored = score_event_consensus(event, args.books, now, args.max_age,
@@ -742,7 +785,8 @@ def main(argv=None):
               f"prices; {agreed_shown} of them are at or above {args.min_edge:g}% edge.")
     print(f"API credits used: {client.used}, remaining: {client.remaining}\n")
     if shown:
-        print_table(shown[: args.top], local_tz, args.agree)
+        if args.top > 0:
+            print_table(shown[: args.top], local_tz, args.agree)
         if len(shown) > args.top:
             print(f"... {len(shown) - args.top} more (raise --top or use --html)")
     elif not rows:
@@ -753,6 +797,9 @@ def main(argv=None):
     if args.log:
         added = log_picks(shown, args.log, "consensus" if args.consensus else "sharp", now)
         print(f"\nLogged {added} new picks to {args.log} ({len(shown) - added} already logged)")
+
+    if args.snapshot:
+        print(f"\nSaved {snapshot_rows} book prices to {args.snapshot}")
 
     if args.html:
         write_html(shown, args.html, now.astimezone(local_tz).strftime("%Y-%m-%d %H:%M %Z"),

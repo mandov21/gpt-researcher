@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Grade logged picks and book prices against what actually happened.
+
+    python3 results.py fetch     pull final box scores for finished games
+    python3 results.py report    win/loss by trust grade, and how each book's prices held up
+
+Box scores come from ESPN's public scoreboard data (no key needed). NBA only for now.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import gzip
+import json
+import os
+import re
+import sys
+import unicodedata
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import odds_screen as screen
+from clv import CLOSES, print_block, read_jsonl
+
+ESPN = "https://site.api.espn.com/apis/site/v2/sports"
+ESPN_PATHS = {"basketball_nba": "basketball/nba"}
+RESULTS = "results.jsonl"
+EASTERN = ZoneInfo("America/New_York")
+
+# Prop market -> box score columns to add up.
+STAT_COLUMNS = {
+    "player_points": ["PTS"],
+    "player_rebounds": ["REB"],
+    "player_assists": ["AST"],
+    "player_threes": ["3PM"],
+    "player_blocks": ["BLK"],
+    "player_steals": ["STL"],
+    "player_points_rebounds_assists": ["PTS", "REB", "AST"],
+    "player_points_rebounds": ["PTS", "REB"],
+    "player_points_assists": ["PTS", "AST"],
+    "player_rebounds_assists": ["REB", "AST"],
+}
+
+
+def norm(player: str) -> str:
+    """'Nikola Jokić' and 'Kelly Oubre Jr.' -> 'nikola jokic', 'kelly oubre'."""
+    text = unicodedata.normalize("NFKD", player).encode("ascii", "ignore").decode()
+    words = re.sub(r"[^a-z ]", "", text.lower().replace("-", " ")).split()
+    return " ".join(w for w in words if w not in {"jr", "sr", "ii", "iii", "iv", "v"})
+
+
+def espn(path: str):
+    request = urllib.request.Request(f"{ESPN}/{path}", headers={"User-Agent": "odds-screen"})
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        return json.load(reply)
+
+
+def load_quotes(directory):
+    games = []
+    for path in glob.glob(os.path.join(directory, "*.json.gz")):
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            games.append(json.load(handle))
+    return games
+
+
+def box_score(sport_key, away, home, start):
+    """{normalised player: {column: number}} for a final game, or None if not final.
+
+    Players who did not play are present with an empty dict.
+    """
+    day = start.astimezone(EASTERN).strftime("%Y%m%d")
+    board = espn(f"{ESPN_PATHS[sport_key]}/scoreboard?dates={day}")
+    for game in board.get("events", []):
+        teams = {c["team"]["displayName"] for c in game["competitions"][0]["competitors"]}
+        if teams != {away, home}:
+            continue
+        if game["status"]["type"]["name"] != "STATUS_FINAL":
+            return None
+        summary = espn(f"{ESPN_PATHS[sport_key]}/summary?event={game['id']}")
+        players = {}
+        for team in summary["boxscore"]["players"]:
+            block = team["statistics"][0]
+            columns = block["labels"]
+            for athlete in block["athletes"]:
+                stats = {}
+                if athlete.get("stats"):
+                    raw = dict(zip(columns, athlete["stats"]))
+                    stats = {c: float(raw[c]) for c in ("PTS", "REB", "AST", "STL", "BLK")
+                             if c in raw}
+                    stats["3PM"] = float(raw["3PT"].split("-")[0])
+                players[norm(athlete["athlete"]["displayName"])] = stats
+        return players
+    return None
+
+
+def cmd_fetch(args):
+    data_dir = os.path.dirname(args.log)
+    results_path = os.path.join(data_dir, RESULTS)
+    done = {r["event_id"] for r in read_jsonl(results_path)}
+    now = datetime.now(timezone.utc)
+
+    games = {}
+    for pick in read_jsonl(args.log):
+        away, home = pick["game"].split(" @ ")
+        games[pick["event_id"]] = (pick["sport_key"], away, home, pick["start"])
+    for game in load_quotes(args.quotes):
+        games[game["event_id"]] = (game["sport_key"], game["away"], game["home"], game["start"])
+
+    fetched = pending = unsupported = 0
+    with open(results_path, "a", encoding="utf-8") as handle:
+        for event_id, (sport_key, away, home, start_text) in games.items():
+            if event_id in done:
+                continue
+            start = screen.parse_time(start_text)
+            if sport_key not in ESPN_PATHS:
+                unsupported += 1
+                continue
+            if now < start + timedelta(hours=2):
+                pending += 1
+                continue
+            players = box_score(sport_key, away, home, start)
+            if players is None:
+                pending += 1
+                continue
+            handle.write(json.dumps({"event_id": event_id, "game": f"{away} @ {home}",
+                                     "start": start_text, "players": players}) + "\n")
+            fetched += 1
+    print(f"Fetched {fetched} final box scores; {pending} games not final yet; "
+          f"{unsupported} in sports without box score support.")
+    return 0
+
+
+def actual(results, event_id, market, player):
+    """The stat total, or None if unknown, or 'dnp' if the player did not play."""
+    game = results.get(event_id)
+    if game is None or market not in STAT_COLUMNS:
+        return None
+    stats = game["players"].get(norm(player))
+    if stats is None:
+        return None
+    if not stats:
+        return "dnp"
+    return sum(stats[c] for c in STAT_COLUMNS[market])
+
+
+def pct(part, whole):
+    return f"{part / whole * 100:.0f}%" if whole else "-"
+
+
+def picks_tables(picks, closes, results):
+    graded, skipped = [], defaultdict(int)
+    for pick in picks:
+        total = actual(results, pick["event_id"], pick["market"], pick["description"])
+        if total is None:
+            skipped["no box score or player not found"] += 1
+            continue
+        if total == "dnp":
+            skipped["player did not play (bet void)"] += 1
+            continue
+        if total == pick["point"]:
+            skipped["push"] += 1
+            continue
+        won = (total > pick["point"]) == (pick["side"] == "Over")
+        close = closes.get(pick["id"], {})
+        graded.append({**pick, "won": won, "units": pick["price"] - 1 if won else -1.0,
+                       "clv": close.get("clv")})
+    return graded, skipped
+
+
+def summarise_picks(rows, label_of):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[label_of(row)].append(row)
+    table = []
+    for label in sorted(groups):
+        items = groups[label]
+        wins = sum(r["won"] for r in items)
+        units = sum(r["units"] for r in items)
+        expected = sum(r["fair_prob"] for r in items)
+        clv = [r["clv"] for r in items if r["clv"] is not None]
+        table.append([
+            str(label), f"{wins}-{len(items) - wins}", pct(wins, len(items)),
+            pct(expected, len(items)), f"{units:+.2f}", f"{units / len(items) * 100:+.1f}%",
+            f"{sum(clv) / len(clv) * 100:+.1f}%" if clv else "-",
+        ])
+    return table
+
+
+def book_tables(games, results, lean):
+    """Per book: how its no-vig prices scored, and how it did when it stood apart."""
+    stats = defaultdict(lambda: {"n": 0, "brier": 0.0, "hold": 0.0,
+                                 "apart": 0, "apart_right": 0, "apart_brier": 0.0,
+                                 "rest_brier": 0.0})
+    for game in games:
+        lines = defaultdict(dict)  # (market, player, point) -> {book: fair over probability}
+        for q in game["quotes"]:
+            total = 1 / q["o"] + 1 / q["u"]
+            if not screen.MIN_BOOK_TOTAL <= total <= 1.15:
+                continue
+            lines[(q["m"], q["p"], q["pt"])][q["b"]] = ((1 / q["o"]) / total, total - 1)
+        for (market, player, point), books in lines.items():
+            total = actual(results, game["event_id"], market, player)
+            if total is None or total == "dnp" or total == point:
+                continue
+            over = 1.0 if total > point else 0.0
+            for book, (prob, margin) in books.items():
+                entry = stats[book]
+                entry["n"] += 1
+                entry["brier"] += (prob - over) ** 2
+                entry["hold"] += margin
+                others = [p for b, (p, _) in books.items() if b != book]
+                if len(others) < 2:
+                    continue
+                rest = sum(others) / len(others)
+                if abs(prob - rest) < lean:
+                    continue
+                entry["apart"] += 1
+                entry["apart_right"] += (prob > rest) == bool(over)
+                entry["apart_brier"] += (prob - over) ** 2
+                entry["rest_brier"] += (rest - over) ** 2
+    return stats
+
+
+def cmd_report(args):
+    data_dir = os.path.dirname(args.log)
+    results = {r["event_id"]: r for r in read_jsonl(os.path.join(data_dir, RESULTS))}
+    if not results:
+        print("No box scores yet. Run `results.py fetch` after games finish.")
+        return 0
+    closes = {c["id"]: c for c in read_jsonl(os.path.join(data_dir, CLOSES))}
+    picks = [p for p in read_jsonl(args.log) if p["event_id"] in results]
+    graded, skipped = picks_tables(picks, closes, results)
+
+    print(f"{len(results)} finished games. {len(picks)} logged picks in them, "
+          f"{len(graded)} graded.")
+    for reason, count in skipped.items():
+        print(f"  {count} not graded: {reason}")
+    print()
+    if graded:
+        headers = ["Record", "Win rate", "Expected", "Units", "ROI", "Avg CLV"]
+        for title, first, label_of in (
+            ("Flagged picks by trust grade (1 unit each)", "Grade", lambda r: r["grade"]),
+            ("Flagged picks by fair-price source", "Source", lambda r: r["source"]),
+            ("Flagged picks by book bet at", "Book", lambda r: screen.name(r["book"])),
+        ):
+            print_block(title, [first] + headers, summarise_picks(graded, label_of))
+
+    stats = book_tables([g for g in load_quotes(args.quotes) if g["event_id"] in results],
+                        results, args.lean / 100)
+    if stats:
+        table = []
+        for book, e in sorted(stats.items(), key=lambda kv: kv[1]["brier"] / kv[1]["n"]):
+            table.append([
+                screen.name(book), str(e["n"]), f"{e['hold'] / e['n'] * 100:.1f}%",
+                f"{e['brier'] / e['n']:.4f}", str(e["apart"]),
+                pct(e["apart_right"], e["apart"]),
+                (f"{(e['rest_brier'] - e['apart_brier']) / e['apart']:+.4f}"
+                 if e["apart"] else "-"),
+            ])
+        print_block(
+            f"Books: every prop price in the snapshot vs the result "
+            f"(stood apart = {args.lean:g}+ points from the other books' average)",
+            ["Book", "Lines", "Avg hold", "Error score", "Stood apart", "Right when apart",
+             "Edge over the rest"], table)
+        print("Error score is the Brier score of the book's no-vig price: lower is better, and\n"
+              "0.25 is what a coin flip scores. 'Right when apart' is how often the result fell\n"
+              "on the side the book leaned to. 'Edge over the rest' is positive when the book's\n"
+              "price beat the other books' average on those lines.\n")
+    lines = max((e["n"] for e in stats.values()), default=0)
+    if len(graded) < 300 or lines < 3000:
+        print("Small sample: one night cannot separate a sharp book from a lucky one. "
+              "Read these as a working check, not a verdict.")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--log", default=screen.DEFAULT_LOG, metavar="FILE",
+                        help="picks file written by odds_screen.py --log")
+    parser.add_argument("--quotes", default=screen.DEFAULT_QUOTES, metavar="DIR",
+                        help="snapshot folder written by odds_screen.py --snapshot")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("fetch", help="pull final box scores for finished games"
+                   ).set_defaults(run=cmd_fetch)
+    report = sub.add_parser("report", help="grade picks and books against the results")
+    report.add_argument("--lean", type=float, default=3.0,
+                        help="points a book must differ from the rest to count as standing "
+                             "apart (default 3.0)")
+    report.set_defaults(run=cmd_report)
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

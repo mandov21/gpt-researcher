@@ -96,6 +96,28 @@ more often than C-grade picks, the trust score is working.
   counted separately.
 - Picks are stored in `data/picks.jsonl` and closes in `data/closes.jsonl`.
 
+## Results tracking
+
+Checks the picks, and the books themselves, against what actually happened.
+
+```bash
+python3 odds_screen.py --log --snapshot   # before games: log picks, save every book's prices
+python3 results.py fetch                  # after games: pull final box scores
+python3 results.py report                 # grade picks and books
+```
+
+- `--snapshot` saves every book's over/under price on every prop line (not just
+  the flagged ones) to `data/quotes/`, one file per game, replaced on each run.
+- `results.py fetch` reads final box scores from ESPN's public scoreboard data.
+  No key is needed. NBA only for now.
+- `results.py report` shows two things:
+  - **Flagged picks:** record, units and ROI at 1 unit each, by trust grade,
+    fair-price source and book, next to the win rate the fair price expected.
+  - **Books:** how well each book's no-vig price matched results across every
+    line (Brier score, lower is better), and how often the book was right when
+    its price stood 3 or more points apart from the other books' average.
+- Bets on players who did not play are void, and pushes are left out.
+
 ## Consensus mode
 
 Pinnacle and Circa do not post college player props, so `--consensus` drops the
