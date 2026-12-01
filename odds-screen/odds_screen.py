@@ -41,14 +41,20 @@ OTHER_BOOKS = ["draftkings", "fanduel", "betmgm", "williamhill_us", "fanatics", 
 GAME_MARKETS = ["h2h", "spreads", "totals"]
 
 PROP_MARKETS = {
-    "nfl": ["player_pass_yds", "player_pass_tds", "player_rush_yds",
-            "player_reception_yds", "player_receptions"],
-    "ncaaf": ["player_pass_yds", "player_rush_yds", "player_reception_yds"],
+    "nfl": ["player_pass_yds", "player_pass_tds", "player_pass_completions",
+            "player_pass_attempts", "player_pass_interceptions", "player_rush_yds",
+            "player_rush_attempts", "player_reception_yds", "player_receptions"],
+    "ncaaf": ["player_pass_yds", "player_pass_tds", "player_rush_yds",
+              "player_reception_yds", "player_receptions"],
     "nba": ["player_points", "player_rebounds", "player_assists", "player_threes",
-            "player_points_rebounds_assists"],
-    "ncaab": ["player_points", "player_rebounds", "player_assists"],
-    "mlb": ["pitcher_strikeouts", "batter_hits", "batter_total_bases"],
-    "nhl": ["player_points", "player_shots_on_goal", "player_assists"],
+            "player_points_rebounds_assists", "player_points_rebounds",
+            "player_points_assists", "player_rebounds_assists", "player_blocks",
+            "player_steals"],
+    "ncaab": ["player_points", "player_rebounds", "player_assists", "player_threes"],
+    "mlb": ["pitcher_strikeouts", "pitcher_outs", "batter_hits", "batter_total_bases",
+            "batter_rbis", "batter_runs_scored"],
+    "nhl": ["player_points", "player_shots_on_goal", "player_assists", "player_goals",
+            "player_total_saves"],
 }
 
 BOOK_NAMES = {
@@ -146,7 +152,7 @@ def describe(market_key: str, description: str, side) -> str:
         return f"{name} {point:+g}"
     if market_key == "totals":
         return f"{name} {point:g}"
-    label = market_key.removeprefix("player_").removeprefix("batter_").replace("_", " ")
+    label = market_key.removeprefix("player_").removeprefix("batter_").removeprefix("pitcher_").replace("_", " ")
     line = f" {point:g}" if point is not None else ""
     return f"{description} {name}{line} {label}".strip()
 
@@ -208,7 +214,7 @@ def fetch_events(client, args, sport, now):
     }
     events = {}
 
-    if args.markets:
+    if args.lines and args.markets:
         for event in client.get(f"/sports/{sport_key}/odds", bookmakers=bookmakers,
                                 markets=",".join(args.markets), oddsFormat="decimal",
                                 **window):
@@ -327,14 +333,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--sports", type=csv_list, default=["nfl", "nba"],
                         help=f"comma list from: {', '.join(SPORTS)} (default nfl,nba)")
+    parser.add_argument("--lines", action="store_true",
+                        help="also pull game lines (moneyline, spread, total)")
     parser.add_argument("--markets", type=csv_list, default=GAME_MARKETS,
-                        help="game markets (default h2h,spreads,totals); pass '' to skip")
-    parser.add_argument("--props", action="store_true",
-                        help="also pull player props (billed per game, per prop type)")
+                        help="game markets used with --lines (default h2h,spreads,totals)")
+    parser.add_argument("--no-props", dest="props", action="store_false",
+                        help="skip player props")
     parser.add_argument("--prop-markets", type=csv_list, default=None,
                         help="override the default prop types for every sport")
-    parser.add_argument("--max-events", type=int, default=5,
-                        help="games per sport to pull props for, soonest first (default 5)")
+    parser.add_argument("--max-events", type=int, default=10,
+                        help="games per sport to pull props for, soonest first (default 10)")
     parser.add_argument("--sharp", type=csv_list, default=SHARP_BOOKS,
                         help=f"sharp books in priority order (default {','.join(SHARP_BOOKS)})")
     parser.add_argument("--books", type=csv_list, default=OTHER_BOOKS,
@@ -349,6 +357,8 @@ def main(argv=None):
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
 
+    if not args.lines and not args.props:
+        parser.error("nothing to pull: --no-props needs --lines")
     unknown = [s for s in args.sports if s not in SPORTS]
     if unknown:
         parser.error(f"unknown sport(s): {', '.join(unknown)}")

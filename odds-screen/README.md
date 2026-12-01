@@ -13,9 +13,11 @@ Needs Python 3.9+ and a key from [The Odds API](https://the-odds-api.com). No pa
 ```bash
 export ODDS_API_KEY=your-key
 
-python3 odds_screen.py                          # NFL + NBA moneyline, spread, total
-python3 odds_screen.py --sports nba --props     # add player props
-python3 odds_screen.py --props --html report.html
+python3 odds_screen.py                          # NFL + NBA player props
+python3 odds_screen.py --sports nba,nhl         # pick the sports
+python3 odds_screen.py --html report.html       # also write an HTML report
+python3 odds_screen.py --lines                  # add moneyline, spread, total
+python3 odds_screen.py --lines --no-props       # game lines only
 python3 odds_screen.py --min-edge -100          # show every comparison, not just edges
 ```
 
@@ -30,7 +32,8 @@ Run `python3 odds_screen.py --help` for all options.
 | Games | Starting within 48 hours, not yet started |
 | Minimum edge shown | 1% |
 | Sharp line age limit | 60 minutes |
-| Props | Soonest 5 games per sport |
+| Player props | On, for the soonest 10 games per sport |
+| Game lines | Off; add with `--lines` |
 
 The first sharp book that quotes both sides of a bet at the same line sets the
 fair price; the output names which one was used for each row.
@@ -40,9 +43,10 @@ fair price; the output names which one was used for each row.
 Each request costs `markets x regions`, and up to 10 books count as one region.
 The defaults use exactly 10 books.
 
-- Game lines: 3 credits per sport per run.
-- Props: one request per game, costing one credit per prop type returned
-  (about 5 per NBA game with the defaults). Use `--max-events` to cap it.
+- Props: one request per game, costing one credit per prop type returned.
+  With the default prop types that is up to 10 per NBA game, 9 per NFL game and
+  5 per NHL game. Use `--max-events` or `--prop-markets` to cap it.
+- Game lines (`--lines`): 3 credits per sport per run.
 
 Every run prints the credits it used and how many remain.
 
