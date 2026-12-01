@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading Toolkit</title>
+<style>
+  :root{--bg:#f4f6f8;--card:#fff;--ink:#14202b;--mute:#5d6b78;--line:#dde3e9;--accent:#0b5fff}
+  @media (prefers-color-scheme:dark){:root{--bg:#10161c;--card:#18212a;--ink:#e7edf2;--mute:#93a1ae;--line:#2a3743;--accent:#5b9bff}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .wrap{max-width:920px;margin:0 auto}
+  h1{font-size:22px;margin:4px 0 12px}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .tabs button{padding:8px 12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;font-size:14px;cursor:pointer}
+  .tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .f{flex:1 1 150px}
+  label{display:block;font-size:12px;color:var(--mute);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em}
+  input,select{width:100%;padding:9px 10px;font-size:16px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+  th:first-child,td:first-child{text-align:left}
+  th{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+  .scroll{overflow-x:auto}
+  .big{font-weight:700;color:var(--accent)}
+  .note{color:var(--mute);font-size:13px;margin-top:8px}
+  .err{color:#c0392b;font-size:13px;min-height:1em}
+  h2{font-size:16px;margin:0 0 10px}
+  .pane{display:none}.pane.on{display:block}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Trading Toolkit</h1>
+<div class="tabs" id="tabs">
+  <button data-t="live" class="on">Live pricing</button>
+  <button data-t="spread">Spread to win %</button>
+  <button data-t="sgp">SGP pricer</button>
+  <button data-t="sum">Sum of lines</button>
+</div>
+
+<!-- LIVE -->
+<div class="pane on" id="live">
+  <div class="card">
+    <div class="row">
+      <div class="f"><label>Sport preset</label><select id="lsport">
+        <option value="nba">NBA</option><option value="nfl">NFL</option><option value="cfb">College football</option></select></div>
+      <div class="f"><label>Team A pregame spread (A favored = +)</label><input id="lsp" value="-11.5"></div>
+      <div class="f"><label>Pregame total</label><input id="ltot" value="230.5"></div>
+      <div class="f"><label>Margin SD (full game)</label><input id="lsd" value="12"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="f"><label>Periods completed</label><select id="ln"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+      <div class="f"><label>Fraction of current period played (0-1)</label><input id="lx" value="0"></div>
+      <div class="f"><label>Score A</label><input id="lsa" value="0"></div>
+      <div class="f"><label>Score B</label><input id="lsb" value="0"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="f"><label>Q1 share of scoring</label><input id="w0" value="0.258"></div>
+      <div class="f"><label>Q2 share</label><input id="w1" value="0.252"></div>
+      <div class="f"><label>Q3 share</label><input id="w2" value="0.247"></div>
+      <div class="f"><label>Q4 share</label><input id="w3" value="0.243"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="f"><label>Manual spread adj (+ helps A)</label><input id="ladj" value="0"></div>
+      <div class="f"><label>Manual total adj</label><input id="ltadj" value="0"></div>
+      <div class="f"><label>ML overround %</label><input id="lov" value="4.5"></div>
+    </div>
+    <div class="note">Spread is entered as on the board: -11.5 means Team A is an 11.5-point favorite, +11.5 means A is the underdog. The spread is scaled by time remaining. Total uses quarter shares of scoring, because the first half out-scores the second (about 51% in the NBA preset) and a straight 75%-of-total shortcut runs a point or two high. Edit the shares for teams with a heavy first-half split. Manual adjustments: a star such as Wembanyama moves the spread about 4 points but barely moves the total, since losing his offense is offset by losing his defense. In football, a score that used no drive (kick return TD) leaves the scoring team's opponent with an extra possession, worth about 2 points.</div>
+  </div>
+  <div class="card"><h2>Live line</h2><div class="scroll"><table id="lout"></table></div><div class="err" id="lerr"></div></div>
+</div>
+
+<!-- SPREAD -->
+<div class="pane" id="spread">
+  <div class="card">
+    <div class="row">
+      <div class="f"><label>Favorite spread (points)</label><input id="ssp" value="7"></div>
+      <div class="f"><label>Effective SD (ML calibration)</label><input id="ssd" value="10.8"></div>
+      <div class="f"><label>Overround %</label><input id="sov" value="4.9"></div>
+    </div>
+    <div class="note">Win probability = Φ(spread / SD). The effective SD of about 10.8 is calibrated so -3 gives ~61%, -7 ~74% and -10 ~82%, in line with market moneylines. Use margin SD (13.5 football, 12 NBA) only for live total-time simulations. Football key numbers are 3 and 7 (then 6, 10, 14). 2.5 is NOT a key number.</div>
+  </div>
+  <div class="card"><div class="scroll"><table id="sout"></table></div></div>
+</div>
+
+<!-- SGP -->
+<div class="pane" id="sgp">
+  <div class="card">
+    <div class="row">
+      <div class="f"><label>Leg 1 price (American)</label><input id="p1" value="-110"></div>
+      <div class="f"><label>Leg 2 price (American)</label><input id="p2" value="-110"></div>
+      <div class="f"><label>Correlation (-0.9 to 0.9)</label><input id="rho" value="0.5"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="f"><label>Single-leg vig to strip %</label><input id="lv" value="4.5"></div>
+      <div class="f"><label>SGP margin %</label><input id="sm" value="10"></div>
+      <div class="f"><label>Current offered price (optional)</label><input id="cur" value="+260"></div>
+    </div>
+    <div class="note">Method: independence baseline, then a correlation adjustment, then margin. Correlation is the dependence between the two events (positive means they tend to happen together). Football: a big favorite covering a huge spread and the Over are strongly positive because of variance: the favorite's score can overshoot a lot, the underdog's cannot. Over assists with Under points is near zero, so be careful with claims of negative correlation. Treat the sign as a judgement and check it against game logs.</div>
+  </div>
+  <div class="card"><div class="scroll"><table id="gout"></table></div><div class="err" id="gerr"></div></div>
+</div>
+
+<!-- SUM -->
+<div class="pane" id="sum">
+  <div class="card">
+    <div class="row">
+      <div class="f"><label>Lines to add (comma separated)</label><input id="lines" value="45.5, 47.5, 41.5"></div>
+      <div class="f"><label>Mean minus median per line</label><input id="gap" value="0"></div>
+    </div>
+    <div class="note">Rule: use the median to set one 50/50 line, but use means when summing, because means add and medians do not. If each distribution is right-skewed (mean above median), the sum of the median lines is too low, and bettors take the Over. Set the gap from your own distribution (for example mean minus median of each game total).</div>
+  </div>
+  <div class="card"><div class="scroll"><table id="uout"></table></div></div>
+</div>
+</div>
+
+<script>
+// ---- math helpers ----
+function erf(x){const s=x<0?-1:1;x=Math.abs(x);const t=1/(1+0.3275911*x);
+  const y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-x*x);return s*y;}
+function Phi(z){return 0.5*(1+erf(z/Math.SQRT2));}
+function phi(z){return Math.exp(-z*z/2)/Math.sqrt(2*Math.PI);}
+function invPhi(p){let lo=-8,hi=8;for(let i=0;i<80;i++){const m=(lo+hi)/2;if(Phi(m)<p)lo=m;else hi=m;}return (lo+hi)/2;}
+function bvn(z1,z2,r){ // P(Z1<z1, Z2<z2), corr r
+  if(Math.abs(r)<1e-9) return Phi(z1)*Phi(z2);
+  const n=4000,a=-8,b=z1,h=(b-a)/n,s=Math.sqrt(1-r*r);let sum=0;
+  for(let i=0;i<=n;i++){const x=a+i*h;const w=(i===0||i===n)?0.5:1;sum+=w*phi(x)*Phi((z2-r*x)/s);}
+  return sum*h;
+}
+function amToProb(a){return a<0? -a/(-a+100) : 100/(a+100);}
+function probToAm(p){if(!(p>0&&p<1))return "n/a";return p>0.5?String(Math.round(-100*p/(1-p))):"+"+Math.round(100*(1-p)/p);}
+function parseAm(s){const a=parseFloat(String(s).replace("+",""));return (isNaN(a)||Math.abs(a)<100)?NaN:a;}
+function half(x){return Math.round(x*2)/2;}
+function fmtLine(x){return (x>0?"+":"")+x.toFixed(1);}
+function num(id){return parseFloat(document.getElementById(id).value);}
+
+// ---- live pricing ----
+const PRESETS={nba:{w:[.258,.252,.247,.243],sd:12},nfl:{w:[.25,.25,.25,.25],sd:13.5},cfb:{w:[.25,.25,.25,.25],sd:14}};
+function live(inp){
+  const w=inp.w, ws=w.reduce((a,b)=>a+b,0);
+  const n=inp.n, x=inp.x;
+  const timeRem=Math.max(0,(4-n-x)/4);
+  let rem=0;for(let i=0;i<4;i++){if(i===n)rem+=w[i]*(1-x);else if(i>n)rem+=w[i];}
+  rem/=ws;
+  const aFav=-inp.sp; // board spread -11.5 means A favored by 11.5
+  const curMargin=inp.sa-inp.sb;
+  const projMargin=curMargin+aFav*timeRem+inp.adj;
+  const projTotal=inp.sa+inp.sb+inp.tot*rem+inp.tadj;
+  const sdRem=inp.sd*Math.sqrt(timeRem);
+  const pA= sdRem>0 ? Phi(projMargin/sdRem) : (projMargin>0?1:projMargin<0?0:.5);
+  return {timeRem,rem,projMargin,projTotal,pA};
+}
+function runLive(){
+  const e=document.getElementById("lerr");e.textContent="";
+  const inp={w:[0,1,2,3].map(i=>num("w"+i)),sp:num("lsp"),tot:num("ltot"),sd:num("lsd"),n:parseInt(document.getElementById("ln").value),
+    x:num("lx"),sa:num("lsa"),sb:num("lsb"),adj:num("ladj"),tadj:num("ltadj")};
+  const ov=num("lov")/100;
+  if([...inp.w,inp.sp,inp.tot,inp.sd,inp.x,inp.sa,inp.sb,inp.adj,inp.tadj,ov].some(v=>isNaN(v))){e.textContent="Check inputs.";return;}
+  const r=live(inp);
+  const sp=half(r.projMargin);
+  const line=sp>0? "Team A -"+Math.abs(sp).toFixed(1) : sp<0 ? "Team B -"+Math.abs(sp).toFixed(1) : "Pick'em";
+  const k=1+ov;
+  document.getElementById("lout").innerHTML=
+   `<tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Time remaining (share of game)</td><td>${(r.timeRem*100).toFixed(1)}%</td></tr>
+    <tr><td>Scoring remaining (share of total)</td><td>${(r.rem*100).toFixed(1)}%</td></tr>
+    <tr><td>Projected final margin (A minus B)</td><td>${r.projMargin.toFixed(2)}</td></tr>
+    <tr><td>Spread line</td><td class="big">${line}</td></tr>
+    <tr><td>Total line</td><td class="big">${half(r.projTotal).toFixed(1)}</td></tr>
+    <tr><td>Win prob A / B (regulation)</td><td>${(r.pA*100).toFixed(1)}% / ${((1-r.pA)*100).toFixed(1)}%</td></tr>
+    <tr><td>ML price A / B at ${(ov*100).toFixed(1)}%</td><td class="big">${probToAm(Math.min(r.pA*k,.995))} / ${probToAm(Math.min((1-r.pA)*k,.995))}</td></tr>`;
+}
+// ---- spread to win ----
+function runSpread(){
+  const sd=num("ssd"),ov=num("sov")/100, s0=num("ssp");
+  const rows=[]; const list=[s0,1,2.5,3,3.5,4,5,6,7,8,9,10,13,14];
+  let html=`<tr><th>Spread</th><th>Fav win %</th><th>Dog win %</th><th>Fav ML</th><th>Dog ML</th></tr>`;
+  list.forEach((s,i)=>{ if(isNaN(s))return; const p=Phi(s/sd), k=1+ov;
+    html+=`<tr><td>${i===0?"<b>"+s+" (yours)</b>":s}</td><td>${(p*100).toFixed(1)}%</td><td>${((1-p)*100).toFixed(1)}%</td><td class="big">${probToAm(Math.min(p*k,.995))}</td><td class="big">${probToAm((1-p)*k)}</td></tr>`;});
+  document.getElementById("sout").innerHTML=html;
+}
+// ---- SGP ----
+function sgp(a1,a2,rho,legVig,sgpM){
+  const p1=amToProb(a1)/(1+legVig), p2=amToProb(a2)/(1+legVig);
+  const joint=bvn(invPhi(p1),invPhi(p2),rho);
+  const indepDec=(1/amToProb(a1))*(1/amToProb(a2));
+  const decPrice=1/(joint*(1+sgpM));
+  return {p1,p2,joint,indepDec,decPrice};
+}
+function decToAmStr(d){return d>=2?"+"+Math.round((d-1)*100):String(Math.round(-100/(d-1)));}
+function runSgp(){
+  const e=document.getElementById("gerr");e.textContent="";
+  const a1=parseAm(document.getElementById("p1").value),a2=parseAm(document.getElementById("p2").value);
+  let rho=num("rho");const lv=num("lv")/100,sm=num("sm")/100;
+  if(isNaN(a1)||isNaN(a2)||isNaN(rho)||isNaN(lv)||isNaN(sm)){e.textContent="Check inputs.";return;}
+  rho=Math.max(-0.95,Math.min(0.95,rho));
+  const r=sgp(a1,a2,rho,lv,sm);
+  const cur=parseAm(document.getElementById("cur").value);
+  let verdict="";
+  if(!isNaN(cur)){const cd=cur>0?1+cur/100:1-100/cur; const d=cd/r.decPrice;
+    verdict= d>1.05?"Offered price is too big (bettor gets more than fair plus margin)": d<0.95?"Offered price is too short (bettor gets less)":"Offered price is about right";}
+  document.getElementById("gout").innerHTML=
+   `<tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Fair prob leg 1 / leg 2</td><td>${(r.p1*100).toFixed(1)}% / ${(r.p2*100).toFixed(1)}%</td></tr>
+    <tr><td>Independence price (product of offered legs)</td><td>${decToAmStr(r.indepDec)} (${r.indepDec.toFixed(2)})</td></tr>
+    <tr><td>Independent fair joint prob</td><td>${(r.p1*r.p2*100).toFixed(1)}%</td></tr>
+    <tr><td>Joint prob with correlation ${rho}</td><td>${(r.joint*100).toFixed(1)}%</td></tr>
+    <tr><td>Fair price (no margin)</td><td>${decToAmStr(1/r.joint)}</td></tr>
+    <tr><td>Suggested SGP price with margin</td><td class="big">${decToAmStr(r.decPrice)} (${r.decPrice.toFixed(2)})</td></tr>
+    ${verdict?`<tr><td>Versus current offer</td><td>${verdict}</td></tr>`:""}`;
+}
+// ---- sum ----
+function runSum(){
+  const ls=document.getElementById("lines").value.split(",").map(s=>parseFloat(s.trim())).filter(v=>!isNaN(v));
+  const gap=num("gap")||0;
+  const sumMed=ls.reduce((a,b)=>a+b,0), sumMean=sumMed+gap*ls.length;
+  document.getElementById("uout").innerHTML=
+   `<tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Number of lines</td><td>${ls.length}</td></tr>
+    <tr><td>Sum of median lines</td><td>${sumMed.toFixed(1)}</td></tr>
+    <tr><td>Sum of means (medians + gap)</td><td class="big">${sumMean.toFixed(1)}</td></tr>
+    <tr><td>Gap built into combined line</td><td>${(gap*ls.length).toFixed(1)}</td></tr>`;
+}
+// ---- wiring ----
+document.getElementById("tabs").addEventListener("click",ev=>{
+  const t=ev.target.dataset.t;if(!t)return;
+  document.querySelectorAll(".tabs button").forEach(b=>b.classList.toggle("on",b===ev.target));
+  document.querySelectorAll(".pane").forEach(p=>p.classList.toggle("on",p.id===t));
+});
+document.getElementById("lsport").addEventListener("change",()=>{
+  const p=PRESETS[document.getElementById("lsport").value];
+  p.w.forEach((v,i)=>document.getElementById("w"+i).value=v);
+  document.getElementById("lsd").value=p.sd;runLive();});
+["lsp","ltot","lsd","ln","lx","lsa","lsb","w0","w1","w2","w3","ladj","ltadj","lov"].forEach(id=>document.getElementById(id).addEventListener("input",runLive));
+["ssp","ssd","sov"].forEach(id=>document.getElementById(id).addEventListener("input",runSpread));
+["p1","p2","rho","lv","sm","cur"].forEach(id=>document.getElementById(id).addEventListener("input",runSgp));
+["lines","gap"].forEach(id=>document.getElementById(id).addEventListener("input",runSum));
+runLive();runSpread();runSgp();runSum();
+</script>
+</body>
+</html>
