@@ -72,6 +72,8 @@ BOOK_NAMES = {
     "polymarket": "Polymarket", "rebet": "ReBet", "fliff": "Fliff",
 }
 
+EXCHANGES = {"novig", "prophetx", "kalshi", "polymarket", "polymarket_us", "betopenly"}
+
 # A two-sided market whose implied probabilities sum outside this range is
 # treated as broken or illiquid rather than as a fair-price reference.
 MIN_BOOK_TOTAL, MAX_BOOK_TOTAL = 0.97, 1.12
@@ -150,6 +152,84 @@ def fair_probabilities(sides: dict, max_total: float = MAX_BOOK_TOTAL):
     return {side: (1 / price) / total for side, (price, _) in sides.items()}
 
 
+def hold(sides: dict) -> float:
+    """A two-sided market's margin: implied probabilities summed, minus 1."""
+    return sum(1 / price for price, _ in sides.values()) - 1
+
+
+def trust(row: dict):
+    """Score 0-100 for how far to believe a row's edge, with a grade and reasons.
+
+    A rule of thumb built from what the feed shows, not a calibrated
+    probability: who set the fair price, how tight and fresh that price is,
+    and whether the edge looks like a real gap or an artefact.
+    """
+    points, notes = 0, []
+
+    # Who set the fair price (40)
+    if row["sharp_book"] == "consensus":
+        count = len(row["sharp_prices"])
+        if row["agreed"]:
+            points += min(25, 12 + 3 * (count - 3))
+            notes.append(f"{count} books agree, no sharp book")
+        else:
+            points += 5
+            notes.append(f"{count} books disagree, no sharp book")
+    elif row["agreed"]:
+        points += 40
+        notes.append("sharp books agree")
+    elif row["agree_gap"] is not None:
+        points += 15
+        notes.append("sharp books disagree")
+    elif row["sharp_book"] in ("pinnacle", "circasports"):
+        points += 30
+        notes.append(f"{name(row['sharp_book'])} only")
+    else:
+        points += 15
+        notes.append(f"{name(row['sharp_book'])} only (exchange)")
+
+    # How tight that price is (20)
+    if row["sharp_book"] == "consensus":
+        gap = row["agree_gap"] * 100
+        points += 20 if gap <= 1 else 15 if gap <= 2 else 10 if gap <= 3 else 5 if gap <= 5 else 0
+        if gap > 3:
+            notes.append(f"books {gap:.0f} pts apart")
+    else:
+        margin = row["sharp_hold"] * 100
+        points += (20 if margin <= 3 else 15 if margin <= 5 else 10 if margin <= 7
+                   else 5 if margin <= 9 else 0)
+        if margin > 7:
+            notes.append(f"wide sharp market ({margin:.0f}% hold)")
+
+    # How fresh it is (15)
+    age = row["sharp_age_min"]
+    points += 15 if age <= 5 else 12 if age <= 15 else 8 if age <= 30 else 4
+    if age > 15:
+        notes.append(f"line {age:.0f} min old")
+
+    # Longshots and heavy favourites are where vig removal is least accurate (15)
+    prob = row["fair_prob"]
+    points += (15 if 0.35 <= prob <= 0.65 else 10 if 0.25 <= prob <= 0.75
+               else 5 if 0.15 <= prob <= 0.85 else 0)
+    if not 0.25 <= prob <= 0.75:
+        notes.append("longshot" if prob < 0.25 else "heavy favourite")
+
+    # Very large edges are more often stale or wrong prices than gifts (10)
+    edge = row["edge"] * 100
+    points += 10 if edge <= 6 else 6 if edge <= 10 else 3 if edge <= 15 else 0
+    if edge > 10:
+        notes.append("edge unusually large")
+
+    # An exchange price may be a small resting order
+    if row["book"] in EXCHANGES:
+        points -= 15
+        notes.append("exchange price, size unknown")
+
+    points = max(0, min(100, points))
+    grade = "A" if points >= 80 else "B" if points >= 65 else "C" if points >= 50 else "D"
+    return points, grade, "; ".join(notes)
+
+
 def describe(market_key: str, description: str, side) -> str:
     name, point = side
     if market_key == "h2h":
@@ -226,6 +306,8 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min,
                                      if side in quotes[b][0]},
                     "agreed": agreed,
                     "agree_gap": gap,
+                    "sharp_hold": (sum(hold(quotes[b][0]) for b in agree_books) / len(agree_books)
+                                   if agreed else hold(sides)),
                     "sharp_age_min": age,
                     "fair_prob": prob,
                     "fair_price": 1 / prob,
@@ -347,9 +429,10 @@ def name(book: str) -> str:
 
 
 def print_table(rows, local_tz, agree_books):
-    headers = ["", "Edge", "Bet", "Game", "Start", "Book", "Price", "Sharp price", "Fair"]
+    headers = ["", "Trust", "Edge", "Bet", "Game", "Start", "Book", "Price", "Sharp price", "Fair"]
     table = [[
         "AGREE" if r["agreed"] else "",
+        f"{r['grade']} {r['trust']}",
         f"{r['edge'] * 100:+.1f}%",
         r["bet"][:54],
         r["game"][:40],
@@ -375,6 +458,7 @@ def write_html(rows, path, generated, local_tz, agree_books):
     body = "\n".join(
         ('<tr class="agreed">' if r["agreed"] else "<tr>")
         + cell("Agree" if r["agreed"] else "", "tag")
+        + f'<td><span class="grade g{r["grade"]}">{r["grade"]} {r["trust"]}</span></td>'
         + cell(f"{r['edge'] * 100:+.1f}%", "edge pos" if r["edge"] > 0 else "edge neg")
         + cell(r["bet"]) + cell(r["game"]) + cell(r["sport"])
         + cell(r["start"].astimezone(local_tz).strftime("%a %b %d %H:%M"))
@@ -382,6 +466,7 @@ def write_html(rows, path, generated, local_tz, agree_books):
         + cell(sharp_label(r, agree_books))
         + cell(f"{american(r['fair_price'])} ({r['fair_prob'] * 100:.1f}%)", "num")
         + cell(f"{r['sharp_age_min']:.0f} min", "num")
+        + cell(r["why"], "why")
         + "</tr>"
         for r in rows
     )
@@ -409,22 +494,26 @@ def write_html(rows, path, generated, local_tz, agree_books):
   tr.agreed td {{ background: #fff3bf; }}
   .tag {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #8a6100; }}
   .swatch {{ display: inline-block; width: 12px; height: 12px; background: #fff3bf; border: 1px solid #d9b800; vertical-align: -1px; }}
+  .grade {{ display: inline-block; min-width: 38px; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 12px; text-align: center; color: #fff; }}
+  .gA {{ background: #0a7a33; }} .gB {{ background: #4d8f1f; }} .gC {{ background: #b07a00; }} .gD {{ background: #a33a32; }}
+  .why {{ color: #666; font-size: 12px; }}
   @media (prefers-color-scheme: dark) {{
     body {{ background: #161616; color: #e8e8e8; }} p {{ color: #aaa; }}
     table {{ background: #1e1e1e; }} th {{ background: #2a2a2a; }}
     th, td {{ border-color: #333; }} .pos {{ color: #4cc97a; }} .neg {{ color: #f28b82; }}
-    tr.agreed td {{ background: #4a3d00; }} .tag {{ color: #ffd95a; }}
+    tr.agreed td {{ background: #4a3d00; }} .tag {{ color: #ffd95a; }} .why {{ color: #aaa; }}
     .swatch {{ background: #4a3d00; border-color: #a88a00; }}
     input {{ background: #1e1e1e; color: inherit; border: 1px solid #444; }}
   }}
 </style></head><body>
 <h1>Sharp vs other books</h1>
 <p>{len(rows)} prices, generated {html.escape(generated)}. Edge is the expected return per $1 staked if the fair price is right.</p>
+<p>Trust (A to D, 0 to 100) rates how far to believe the edge: who set the fair price, how tight and fresh it is, and whether the edge looks real. It is a rule of thumb, not a win probability.</p>
 <p><span class="swatch"></span> {agreed_count} highlighted: {html.escape(legend)}</p>
 <input id="q" placeholder="Filter by team, player, book...">
 <table id="t"><thead><tr>
-<th></th><th>Edge</th><th>Bet</th><th>Game</th><th>Sport</th><th>Start</th><th>Book</th><th>Price</th>
-<th>Sharp price</th><th>Fair price</th><th>Sharp line age</th>
+<th></th><th>Trust</th><th>Edge</th><th>Bet</th><th>Game</th><th>Sport</th><th>Start</th><th>Book</th><th>Price</th>
+<th>Sharp price</th><th>Fair price</th><th>Sharp line age</th><th>Why this trust score</th>
 </tr></thead><tbody>
 {body}
 </tbody></table>
@@ -483,6 +572,11 @@ def main(argv=None):
                              "points (default 2.0, or 3.0 with --consensus)")
     parser.add_argument("--agree-only", action="store_true",
                         help="show only the highlighted bets")
+    parser.add_argument("--min-trust", type=int, default=0,
+                        help="hide rows with a trust score below this (0-100, default 0)")
+    parser.add_argument("--sort", choices=["edge", "trust"], default="edge",
+                        help="edge: agreed rows first, then by edge (default); "
+                             "trust: by trust score")
     parser.add_argument("--top", type=int, default=40, help="rows to print (default 40)")
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
@@ -521,8 +615,14 @@ def main(argv=None):
                 rows.append(row)
                 sharp_seen[row["sharp_book"]] += 1
 
-    rows.sort(key=lambda r: (r["agreed"], r["edge"]), reverse=True)
+    for row in rows:
+        row["trust"], row["grade"], row["why"] = trust(row)
+    if args.sort == "trust":
+        rows.sort(key=lambda r: (r["trust"], r["edge"]), reverse=True)
+    else:
+        rows.sort(key=lambda r: (r["agreed"], r["edge"]), reverse=True)
     shown = [r for r in rows if r["edge"] * 100 >= args.min_edge
+             and r["trust"] >= args.min_trust
              and (r["agreed"] or not args.agree_only)]
     agreed_all = sum(r["agreed"] for r in rows)
     agreed_shown = sum(r["agreed"] for r in shown)

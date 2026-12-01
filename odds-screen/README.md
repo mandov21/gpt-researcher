@@ -48,6 +48,23 @@ within 2 percentage points. The fair price for those rows is the average of the
 two, and they sort to the top. Change the books with `--agree` and the
 tolerance with `--agree-tol`.
 
+## Trust score
+
+Every row gets a trust score from 0 to 100 and a grade (A 80+, B 65+, C 50+,
+D below). It rates how far to believe the edge, not the chance the bet wins.
+
+| Factor | Points | Scores highest when |
+|---|---|---|
+| Who set the fair price | 40 | Pinnacle and Circa agree (40); one of them alone (30); an exchange alone or sharp books disagreeing (15); retail consensus (5 to 25) |
+| How tight that price is | 20 | The sharp market's margin is 3% or less, or consensus books are within 1 point |
+| How fresh it is | 15 | The sharp line updated in the last 5 minutes |
+| Price shape | 15 | Fair probability is between 35% and 65%; longshots score lowest |
+| Edge size | 10 | Edge is 6% or less; very large edges are usually stale or wrong prices |
+| Exchange price | -15 | Applied when the bet itself is on an exchange, where size is unknown |
+
+Use `--sort trust` to rank by it and `--min-trust 65` to hide low-trust rows.
+The weights are a rule of thumb and have not been checked against results.
+
 ## Consensus mode
 
 Pinnacle and Circa do not post college player props, so `--consensus` drops the
