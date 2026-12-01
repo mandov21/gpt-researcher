@@ -19,6 +19,7 @@ python3 odds_screen.py --html report.html       # also write an HTML report
 python3 odds_screen.py --lines                  # add moneyline, spread, total
 python3 odds_screen.py --lines --no-props       # game lines only
 python3 odds_screen.py --agree-only             # only bets Pinnacle and Circa agree on
+python3 odds_screen.py --consensus --sports ncaab,ncaaf   # college props, no sharp book
 python3 odds_screen.py --min-edge -100          # show every comparison, not just edges
 ```
 
@@ -46,6 +47,17 @@ Circa both quote the bet at the same line and their no-vig probabilities are
 within 2 percentage points. The fair price for those rows is the average of the
 two, and they sort to the top. Change the books with `--agree` and the
 tolerance with `--agree-tol`.
+
+## Consensus mode
+
+Pinnacle and Circa do not post college player props, so `--consensus` drops the
+sharp books. Each book is scored against the no-vig average of every other book
+quoting the same line (at least 3, set with `--min-books`). A row is marked
+`AGREE` when those other books are within 3 percentage points of each other.
+
+Books used: FanDuel, Caesars, BetMGM, BetRivers, Hard Rock, BetOnline, Bovada,
+ProphetX, ReBet and Fliff. This is weaker evidence than a sharp book's price:
+the book that is off may be the one that is right.
 
 ## API credits
 
