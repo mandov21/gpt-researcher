@@ -1,0 +1,57 @@
+# Odds screen
+
+Compares sharp sportsbook prices against other books and ranks the edges.
+
+For each bet, the sharp book's two-sided price has its margin removed to give a
+fair probability. Every other book's price on the same bet and the same line is
+scored as `edge = fair probability x decimal odds - 1`.
+
+## Run
+
+Needs Python 3.9+ and a key from [The Odds API](https://the-odds-api.com). No packages to install.
+
+```bash
+export ODDS_API_KEY=your-key
+
+python3 odds_screen.py                          # NFL + NBA moneyline, spread, total
+python3 odds_screen.py --sports nba --props     # add player props
+python3 odds_screen.py --props --html report.html
+python3 odds_screen.py --min-edge -100          # show every comparison, not just edges
+```
+
+Run `python3 odds_screen.py --help` for all options.
+
+## Defaults
+
+| Setting | Default |
+|---|---|
+| Sharp books, in priority order | Pinnacle, Circa, Novig, ProphetX |
+| Books scored | DraftKings, FanDuel, BetMGM, Caesars, Fanatics, theScore Bet |
+| Games | Starting within 48 hours, not yet started |
+| Minimum edge shown | 1% |
+| Sharp line age limit | 60 minutes |
+| Props | Soonest 5 games per sport |
+
+The first sharp book that quotes both sides of a bet at the same line sets the
+fair price; the output names which one was used for each row.
+
+## API credits
+
+Each request costs `markets x regions`, and up to 10 books count as one region.
+The defaults use exactly 10 books.
+
+- Game lines: 3 credits per sport per run.
+- Props: one request per game, costing one credit per prop type returned
+  (about 5 per NBA game with the defaults). Use `--max-events` to cap it.
+
+Every run prints the credits it used and how many remain.
+
+## Limits
+
+- The margin is removed proportionally, which slightly overstates the fair
+  price of longshots.
+- Exchange prices (Novig, ProphetX) can be thin on props, so a fair price taken
+  from them is less reliable than one from Pinnacle or Circa.
+- Pinnacle's odds in this feed come from its public site and can lag.
+- One-sided markets such as anytime touchdown scorer are skipped because there
+  is no opposing price to remove the margin with.
