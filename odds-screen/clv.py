@@ -51,13 +51,20 @@ def closing_fair(event, pick, now, args):
             return None, "too few books at this line"
         return sum(probs) / len(probs), f"{len(probs)} books"
 
-    agree = [fair_for(b) for b in screen.AGREE_BOOKS]
-    if all(p is not None for p in agree) and max(agree) - min(agree) <= 0.02:
-        return sum(agree) / len(agree), "agreed"
-    for book in screen.SHARP_BOOKS:
+    # Same rule as the screen, minus the pick's own book so it cannot grade itself.
+    order, agree_set = screen.sharp_sets(pick["market"], screen.SHARP_BOOKS,
+                                         screen.AGREE_BOOKS, screen.PROP_SHARP_BOOKS)
+    present = {b: p for b in agree_set if b != pick["book"]
+               for p in [fair_for(b)] if p is not None}
+    if len(present) >= 2 and max(present.values()) - min(present.values()) <= 0.02:
+        return (sum(present.values()) / len(present),
+                " + ".join(screen.name(b) for b in present) + " agree")
+    for book in order:
+        if book == pick["book"]:
+            continue
         prob = fair_for(book)
         if prob is not None:
-            return prob, book
+            return prob, screen.name(book)
     return None, "no sharp price at this line"
 
 
@@ -109,6 +116,7 @@ def cmd_close(args):
 
         markets = sorted({p["market"] for p in group})
         wanted = (set(screen.SHARP_BOOKS) | set(screen.AGREE_BOOKS)
+                  | set(screen.PROP_SHARP_BOOKS)
                   if any(p["mode"] == "sharp" for p in group) else set())
         if any(p["mode"] == "consensus" for p in group):
             wanted |= set(screen.CONSENSUS_BOOKS)

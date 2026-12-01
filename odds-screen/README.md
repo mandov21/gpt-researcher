@@ -29,7 +29,7 @@ Run `python3 odds_screen.py --help` for all options.
 
 | Setting | Default |
 |---|---|
-| Sharp books, in priority order | Pinnacle, Circa, Novig, ProphetX |
+| Sharp books, in priority order | Pinnacle, Circa, FanDuel (props only), Novig, ProphetX |
 | Books scored | DraftKings, FanDuel, BetMGM, Caesars, Fanatics, theScore Bet |
 | Games | Starting within 48 hours, not yet started |
 | Minimum edge shown | 1% |
@@ -42,11 +42,18 @@ fair price; the output names which one was used for each row.
 
 ## Agreement highlighting
 
-A row is marked `AGREE` (and highlighted in the HTML report) when Pinnacle and
-Circa both quote the bet at the same line and their no-vig probabilities are
+A row is marked `AGREE` (and highlighted in the HTML report) when at least two
+sharp books quote the bet at the same line and their no-vig probabilities are
 within 2 percentage points. The fair price for those rows is the average of the
-two, and they sort to the top. Change the books with `--agree` and the
-tolerance with `--agree-tol`.
+agreeing books, and they sort to the top.
+
+The sharp books counted are Pinnacle and Circa, plus FanDuel on player props
+only. Change them with `--agree` and `--prop-sharp` (pass `--prop-sharp ''` to
+drop FanDuel), and the tolerance with `--agree-tol`.
+
+FanDuel is still scored as a book you can bet. When its price is far from
+Pinnacle's, that now counts as sharp books disagreeing, which lowers the trust
+score instead of showing as a clean edge.
 
 ## Trust score
 
@@ -55,7 +62,7 @@ D below). It rates how far to believe the edge, not the chance the bet wins.
 
 | Factor | Points | Scores highest when |
 |---|---|---|
-| Who set the fair price | 40 | Pinnacle and Circa agree (40); one of them alone (30); an exchange alone or sharp books disagreeing (15); retail consensus (5 to 25) |
+| Who set the fair price | 40 | Two or more of Pinnacle, Circa and FanDuel (props) agree (40); one of them alone (30); an exchange alone or sharp books disagreeing (15); retail consensus (5 to 25) |
 | How tight that price is | 20 | The sharp market's margin is 3% or less, or consensus books are within 1 point |
 | How fresh it is | 15 | The sharp line updated in the last 5 minutes |
 | Price shape | 15 | Fair probability is between 35% and 65%; longshots score lowest |
