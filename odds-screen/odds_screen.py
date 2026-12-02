@@ -75,6 +75,8 @@ BOOK_NAMES = {
     "polymarket": "Polymarket", "rebet": "ReBet", "fliff": "Fliff",
 }
 
+SUSPECT_EDGE = 0.15
+
 EXCHANGES = {"novig", "prophetx", "kalshi", "polymarket", "polymarket_us", "betopenly"}
 
 # A two-sided market whose implied probabilities sum outside this range is
@@ -141,8 +143,48 @@ def book_groups(bookmaker: dict):
     return groups
 
 
-def fair_probabilities(sides: dict, max_total: float = MAX_BOOK_TOTAL):
-    """Strip the margin proportionally. Returns {side_key: probability} or None."""
+DEVIG_METHODS = ("multiplicative", "power", "shin")
+DEVIG = "multiplicative"  # set from --devig
+
+
+def _bisect(func, low, high):
+    """Root of an increasing-or-decreasing func on [low, high]."""
+    rising = func(high) > func(low)
+    for _ in range(60):
+        mid = (low + high) / 2
+        if (func(mid) > 0) == rising:
+            high = mid
+        else:
+            low = mid
+    return (low + high) / 2
+
+
+def devig(prices, method=None):
+    """No-vig probabilities for the decimal prices of one market's outcomes.
+
+    multiplicative: scale every implied probability by the same factor.
+    power: raise each to a common exponent, which takes more margin out of
+        longshots than favourites.
+    shin: Shin's model, which attributes the margin to informed bettors and
+        also shades longshots more.
+    """
+    method = method or DEVIG
+    implied = [1 / price for price in prices]
+    total = sum(implied)
+    if method == "power" and abs(total - 1) > 1e-9:
+        k = _bisect(lambda k: sum(q ** k for q in implied) - 1, 0.2, 5.0)
+        return [q ** k for q in implied]
+    if method == "shin" and total > 1 + 1e-9:
+        def shin(z):
+            return [((z * z + 4 * (1 - z) * q * q / total) ** 0.5 - z) / (2 * (1 - z))
+                    for q in implied]
+        z = _bisect(lambda z: sum(shin(z)) - 1, 0.0, 0.5)
+        return shin(z)
+    return [q / total for q in implied]
+
+
+def fair_probabilities(sides: dict, max_total: float = MAX_BOOK_TOTAL, method=None):
+    """Strip the margin. Returns {side_key: probability} or None."""
     if len(sides) < 2:
         return None
     # A spread or total needs exactly two opposing sides at this line.
@@ -152,7 +194,8 @@ def fair_probabilities(sides: dict, max_total: float = MAX_BOOK_TOTAL):
     total = sum(1 / price for price, _ in sides.values())
     if not MIN_BOOK_TOTAL <= total <= max_total:
         return None
-    return {side: (1 / price) / total for side, (price, _) in sides.items()}
+    keys = list(sides)
+    return dict(zip(keys, devig([sides[k][0] for k in keys], method)))
 
 
 def is_prop(market_key: str) -> bool:
@@ -241,6 +284,12 @@ def trust(row: dict):
         points -= 15
         notes.append("exchange price, size unknown")
 
+    # Past this size an "edge" is far more often a stale or mis-mapped price.
+    # Still logged, so grading can show whether that holds.
+    if edge > SUSPECT_EDGE * 100:
+        points = min(points, 49)
+        notes.append(f"over {SUSPECT_EDGE * 100:.0f}% edge: unverified")
+
     points = max(0, min(100, points))
     grade = "A" if points >= 80 else "B" if points >= 65 else "C" if points >= 50 else "D"
     return points, grade, "; ".join(notes)
@@ -260,13 +309,15 @@ def describe(market_key: str, description: str, side) -> str:
 
 
 def score_event(event: dict, sharp_books, other_books, now, max_age_min,
-                agree_books=(), agree_tol=0.02, prop_sharp=()):
+                agree_books=(), agree_tol=0.02, prop_sharp=(), exchange_max_age=10):
     """Yield one row per (bet side, other book) that the sharp side can price.
 
     When at least two books in the agreement set quote the bet at the same line
     and their no-vig probabilities are within agree_tol of each other, the row
     is marked as agreed and the fair price is the average of those books.
     Books in prop_sharp join the sharp and agreement sets for player props.
+    An exchange only sets the fair price if its quote is under exchange_max_age
+    minutes old: its prices carry no size and can be thin resting orders.
     """
     books = {b["key"]: book_groups(b) for b in event.get("bookmakers", [])}
     game = f"{event['away_team']} @ {event['home_team']}"
@@ -283,7 +334,8 @@ def score_event(event: dict, sharp_books, other_books, now, max_age_min,
                 continue
             age = max((now - parse_time(ts)).total_seconds() / 60
                       for _, ts in sides.values() if ts)
-            if age > max_age_min:
+            limit = min(max_age_min, exchange_max_age) if sharp in EXCHANGES else max_age_min
+            if age > limit:
                 continue
             fair = fair_probabilities(sides)
             if fair:
@@ -615,6 +667,11 @@ def log_picks(rows, path, mode, now):
                 "agreed": row["agreed"],
                 "trust": row["trust"],
                 "grade": row["grade"],
+                "devig": DEVIG,
+                "sharp_hold": round(row["sharp_hold"], 4) if "sharp_hold" in row else None,
+                "sharp_age_min": round(row["sharp_age_min"], 1),
+                "agree_gap": (round(row["agree_gap"], 4)
+                              if row["agree_gap"] is not None else None),
             }) + "\n")
     return added
 
@@ -717,10 +774,18 @@ def main(argv=None):
     parser.add_argument("--snapshot", nargs="?", const=DEFAULT_QUOTES, metavar="DIR",
                         help="save every book's price on every prop line so results.py can "
                              "check the books against what happened (default data/quotes)")
+    parser.add_argument("--exchange-max-age", type=float, default=10,
+                        help="an exchange (Novig, ProphetX) only sets the fair price if its "
+                             "quote is newer than this many minutes (default 10)")
+    parser.add_argument("--devig", choices=DEVIG_METHODS, default="multiplicative",
+                        help="how to remove the margin (default multiplicative); "
+                             "results.py report compares all three against results")
     parser.add_argument("--top", type=int, default=40, help="rows to print (default 40)")
     parser.add_argument("--html", metavar="FILE", help="also write a sortable HTML report")
     args = parser.parse_args(argv)
 
+    global DEVIG
+    DEVIG = args.devig
     if args.books is None:
         args.books = CONSENSUS_BOOKS if args.consensus else OTHER_BOOKS
     if args.agree_tol is None:
@@ -753,7 +818,8 @@ def main(argv=None):
                                                args.min_books, args.agree_tol / 100)
             else:
                 scored = score_event(event, args.sharp, args.books, now, args.max_age,
-                                     args.agree, args.agree_tol / 100, args.prop_sharp)
+                                     args.agree, args.agree_tol / 100, args.prop_sharp,
+                                     args.exchange_max_age)
             for row in scored:
                 rows.append(row)
                 sharp_seen[row["sharp_book"]] += 1

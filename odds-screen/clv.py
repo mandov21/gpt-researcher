@@ -41,7 +41,8 @@ def closing_fair(event, pick, now, args):
 
     def fair_for(book, max_total=screen.MAX_BOOK_TOTAL):
         sides = books.get(book, {}).get(gkey)
-        fair = screen.fair_probabilities(sides, max_total) if sides else None
+        fair = (screen.fair_probabilities(sides, max_total, pick.get("devig"))
+                if sides else None)
         return fair.get(side) if fair else None
 
     if pick["mode"] == "consensus":
@@ -165,10 +166,47 @@ def cmd_close(args):
     return 0
 
 
+def unique_bets(rows):
+    """One row per bet, at the best price logged. The same bet flagged at four
+    books is one opinion, not four independent ones."""
+    best = {}
+    for row in rows:
+        key = (row["event_id"], row["market"], row["description"], row["side"], row["point"])
+        if key not in best or row["price"] > best[key]["price"]:
+            best[key] = row
+    return list(best.values())
+
+
+def bucket(value, edges, unit="%"):
+    """Label like '3-6%' for the range value falls in. edges are ascending."""
+    if value is None:
+        return None
+    previous = None
+    for index, edge in enumerate(edges):
+        if value <= edge:
+            label = f"up to {edge:g}{unit}" if previous is None else f"{previous:g}-{edge:g}{unit}"
+            return f"{index + 1}. {label}"
+        previous = edge
+    return f"{len(edges) + 1}. over {edges[-1]:g}{unit}"
+
+
+FACTORS = [
+    ("By edge when flagged", "Edge", lambda r: bucket(r["edge"] * 100, [3, 6, 10, 15])),
+    ("By fair probability", "Fair prob", lambda r: bucket(r["fair_prob"] * 100, [25, 35, 65, 75])),
+    ("By sharp market hold", "Hold",
+     lambda r: bucket(r["sharp_hold"] * 100 if r.get("sharp_hold") is not None else None,
+                      [3, 5, 7])),
+    ("By sharp line age when flagged", "Age",
+     lambda r: bucket(r.get("sharp_age_min"), [5, 15, 30], " min")),
+]
+
+
 def summarise(rows, label_of):
     groups = defaultdict(list)
     for row in rows:
-        groups[label_of(row)].append(row)
+        label = label_of(row)
+        if label is not None:
+            groups[label].append(row)
     out = []
     for label in sorted(groups):
         items = groups[label]
@@ -213,13 +251,22 @@ def cmd_report(args):
         print("Nothing graded yet. Run `clv.py close` shortly before games start.")
         return 0
 
-    headers = ["", "Picks", "Avg edge when flagged", "Avg CLV", "Beat the close"]
-    print_block("By trust grade", ["Grade"] + headers[1:], summarise(rows, lambda r: r["grade"]))
+    single = unique_bets(rows)
+    print(f"{len(single)} distinct bets (the same bet at several books counted once, "
+          "at its best price).\n")
+    headers = ["", "Bets", "Avg edge when flagged", "Avg CLV", "Beat the close"]
+    print_block("By trust grade", ["Grade"] + headers[1:],
+                summarise(single, lambda r: r["grade"]))
     print_block("By fair-price source", ["Source"] + headers[1:],
-                summarise(rows, lambda r: screen.name(r["source"])))
-    print_block("By book", ["Book"] + headers[1:],
+                summarise(single, lambda r: screen.name(r["source"])))
+    print_block("By book (every pick at that book)", ["Book"] + headers[1:],
                 summarise(rows, lambda r: screen.name(r["book"])))
-    print_block("By sport", ["Sport"] + headers[1:], summarise(rows, lambda r: r["sport"]))
+    print_block("By sport", ["Sport"] + headers[1:], summarise(single, lambda r: r["sport"]))
+    if args.factors:
+        for title, first, label_of in FACTORS:
+            table = summarise(single, label_of)
+            if table:
+                print_block(title, [first] + headers[1:], table)
     if len(rows) < 200:
         print(f"Only {len(rows)} graded picks so far: treat these numbers as noise until "
               "there are a few hundred per grade.")
@@ -245,6 +292,8 @@ def main(argv=None):
     report.add_argument("--max-minutes", type=float, default=90,
                         help="ignore closes captured earlier than this before the start "
                              "(default 90)")
+    report.add_argument("--factors", action="store_true",
+                        help="also break CLV down by each trust-score factor")
     report.set_defaults(run=cmd_report)
 
     args = parser.parse_args(argv)

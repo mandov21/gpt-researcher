@@ -91,7 +91,7 @@ more often than C-grade picks, the trust score is working.
   before tip-off; `--within 60` widens the window.
 - `clv.py close --historical` fetches the last snapshot before the start for
   games already under way. It is billed at 10 credits per prop type per game
-  instead of 1.
+  instead of 1, and nothing runs it automatically.
 - A pick whose line moved or was pulled has no comparable closing price and is
   counted separately.
 - Picks are stored in `data/picks.jsonl` and closes in `data/closes.jsonl`.
@@ -109,7 +109,8 @@ python3 results.py report                 # grade picks and books
 - `--snapshot` saves every book's over/under price on every prop line (not just
   the flagged ones) to `data/quotes/`, one file per game, replaced on each run.
 - `results.py fetch` reads final box scores from ESPN's public scoreboard data.
-  No key is needed. It covers NBA, college basketball, NFL and college football.
+  No key is needed. It covers NBA, college basketball, NFL, college football
+  and NHL.
 - College team names differ between the odds feed and ESPN, so games are
   matched by closest name on the same date; a game it cannot match confidently
   is listed and left ungraded.
@@ -122,7 +123,40 @@ python3 results.py report                 # grade picks and books
   - **Books:** how well each book's no-vig price matched results across every
     line (Brier score, lower is better), and how often the book was right when
     its price stood 3 or more points apart from the other books' average.
-- Bets on players who did not play are void, and pushes are left out.
+- Picks are matched on the exact line. Pushes, voids (player did not play) and
+  ungradable picks are counted separately from wins and losses.
+- The same bet flagged at several books is counted once, at its best price, in
+  the by-grade tables. The report also shows how many bets sit on one player or
+  one game, since those are not independent.
+- `--factors` breaks results down by each trust-score input (edge size, fair
+  probability, sharp hold, line age) so the weights can be checked.
+- A de-vig table scores multiplicative, power and Shin margin removal on the
+  sharp books' prices, including how often longshot sides actually hit.
+
+## De-vig method
+
+`--devig multiplicative` (default), `power` or `shin` sets how the margin is
+removed. Power and Shin take more of the margin out of longshots. The default
+stays multiplicative until the de-vig table in `results.py report` shows which
+one matches results best.
+
+## Exchanges and outliers
+
+- Novig and ProphetX only set the fair price when their quote is under 10
+  minutes old (`--exchange-max-age`), because their prices carry no size.
+- Any edge above 15% is capped at a D grade and marked unverified. It is still
+  logged so grading can show whether such edges are real.
+
+## Running it on a schedule
+
+`.github/workflows/odds-screen.yml` runs everything on GitHub Actions and
+commits the data: two screen runs each evening plus a weekend midday run,
+closing-price checks every 5 minutes from noon to midnight ET, and results at
+3:17am ET. The closing check costs no API credits unless a logged game starts
+within 15 minutes, so each pick is graded 0 to 15 minutes before its game.
+
+It needs the repository secret `ODDS_API_KEY`, and scheduled runs only fire
+from the repository's default branch.
 
 ## Consensus mode
 

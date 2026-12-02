@@ -5,7 +5,7 @@
     python3 results.py report    win/loss by trust grade, and how each book's prices held up
 
 Box scores come from ESPN's public scoreboard data (no key needed): NBA, college
-basketball, NFL and college football.
+basketball, NFL, college football and NHL.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import odds_screen as screen
-from clv import CLOSES, print_block, read_jsonl
+from clv import CLOSES, FACTORS, print_block, read_jsonl, unique_bets
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports"
 # sport key -> (ESPN path, extra scoreboard query, box score layout)
@@ -35,31 +35,43 @@ ESPN_SPORTS = {
                          "basketball"),
     "americanfootball_nfl": ("football/nfl", "", "football"),
     "americanfootball_ncaaf": ("football/college-football", "&groups=80&limit=500", "football"),
+    "icehockey_nhl": ("hockey/nhl", "", "hockey"),
 }
 RESULTS = "results.jsonl"
 EASTERN = ZoneInfo("America/New_York")
 
-# Prop market -> box score numbers to add up.
+# Box score layout -> prop market -> box score numbers to add up.
 STAT_COLUMNS = {
-    "player_points": ["PTS"],
-    "player_rebounds": ["REB"],
-    "player_assists": ["AST"],
-    "player_threes": ["3PM"],
-    "player_blocks": ["BLK"],
-    "player_steals": ["STL"],
-    "player_points_rebounds_assists": ["PTS", "REB", "AST"],
-    "player_points_rebounds": ["PTS", "REB"],
-    "player_points_assists": ["PTS", "AST"],
-    "player_rebounds_assists": ["REB", "AST"],
-    "player_pass_yds": ["pass_yds"],
-    "player_pass_tds": ["pass_td"],
-    "player_pass_completions": ["pass_cmp"],
-    "player_pass_attempts": ["pass_att"],
-    "player_pass_interceptions": ["pass_int"],
-    "player_rush_yds": ["rush_yds"],
-    "player_rush_attempts": ["rush_att"],
-    "player_reception_yds": ["rec_yds"],
-    "player_receptions": ["rec"],
+    "basketball": {
+        "player_points": ["PTS"],
+        "player_rebounds": ["REB"],
+        "player_assists": ["AST"],
+        "player_threes": ["3PM"],
+        "player_blocks": ["BLK"],
+        "player_steals": ["STL"],
+        "player_points_rebounds_assists": ["PTS", "REB", "AST"],
+        "player_points_rebounds": ["PTS", "REB"],
+        "player_points_assists": ["PTS", "AST"],
+        "player_rebounds_assists": ["REB", "AST"],
+    },
+    "football": {
+        "player_pass_yds": ["pass_yds"],
+        "player_pass_tds": ["pass_td"],
+        "player_pass_completions": ["pass_cmp"],
+        "player_pass_attempts": ["pass_att"],
+        "player_pass_interceptions": ["pass_int"],
+        "player_rush_yds": ["rush_yds"],
+        "player_rush_attempts": ["rush_att"],
+        "player_reception_yds": ["rec_yds"],
+        "player_receptions": ["rec"],
+    },
+    "hockey": {
+        "player_points": ["G", "A"],
+        "player_goals": ["G"],
+        "player_assists": ["A"],
+        "player_shots_on_goal": ["S"],
+        "player_total_saves": ["SV"],
+    },
 }
 
 # Football box score category -> {ESPN column: our stat name}
@@ -144,6 +156,21 @@ def basketball_players(summary):
     return players
 
 
+def hockey_players(summary):
+    """Skaters get goals, assists and shots on goal; goalies get saves."""
+    players = defaultdict(dict)
+    for team in summary["boxscore"]["players"]:
+        for block in team["statistics"]:
+            wanted = ("SV",) if block.get("name") == "goalies" else ("G", "A", "S")
+            for athlete in block["athletes"]:
+                raw = dict(zip(block["labels"], athlete.get("stats") or []))
+                stats = players[norm(athlete["athlete"]["displayName"])]
+                for column in wanted:
+                    if column in raw:
+                        stats[column] = float(raw[column])
+    return dict(players)
+
+
 def football_players(summary):
     """Only players with a passing, rushing or receiving line appear. Any of
     those stats a listed player lacks counts as zero."""
@@ -180,7 +207,9 @@ def box_score(sport_key, away, home, start):
     summary = espn(f"{path}/summary?event={game['id']}")
     if not summary.get("boxscore", {}).get("players"):
         return "no box score"
-    return basketball_players(summary) if layout == "basketball" else football_players(summary)
+    parse = {"basketball": basketball_players, "football": football_players,
+             "hockey": hockey_players}[layout]
+    return parse(summary)
 
 
 def cmd_fetch(args):
@@ -206,7 +235,7 @@ def cmd_fetch(args):
             if sport_key not in ESPN_SPORTS:
                 unsupported += 1
                 continue
-            hours = 3.5 if "football" in sport_key else 2
+            hours = 3.5 if "football" in sport_key else 2.5 if "hockey" in sport_key else 2
             if now < start + timedelta(hours=hours):
                 pending += 1
                 continue
@@ -233,14 +262,20 @@ def cmd_fetch(args):
 def actual(results, event_id, market, player):
     """The stat total, or None if unknown, or 'dnp' if the player did not play."""
     game = results.get(event_id)
-    if game is None or market not in STAT_COLUMNS:
+    if game is None:
+        return None
+    layout = ESPN_SPORTS[game.get("sport_key", "basketball_nba")][2]
+    columns = STAT_COLUMNS[layout].get(market)
+    if columns is None:
         return None
     stats = game["players"].get(norm(player))
     if stats is None:
         return None
     if not stats:
         return "dnp"
-    return sum(stats.get(c, 0.0) for c in STAT_COLUMNS[market])
+    if layout == "hockey" and not any(c in stats for c in columns):
+        return None  # a saves prop on a skater, or a goals prop on a goalie
+    return sum(stats.get(c, 0.0) for c in columns)
 
 
 def pct(part, whole):
@@ -248,29 +283,29 @@ def pct(part, whole):
 
 
 def picks_tables(picks, closes, results):
-    graded, skipped = [], defaultdict(int)
+    """Settle each pick as won, lost, push or void. Returns (settled, pushes, voids, unknown)."""
+    settled, pushes, voids, unknown = [], [], [], []
     for pick in picks:
         total = actual(results, pick["event_id"], pick["market"], pick["description"])
         if total is None:
-            skipped["no box score or player not found"] += 1
-            continue
-        if total == "dnp":
-            skipped["player did not play (bet void)"] += 1
-            continue
-        if total == pick["point"]:
-            skipped["push"] += 1
-            continue
-        won = (total > pick["point"]) == (pick["side"] == "Over")
-        close = closes.get(pick["id"], {})
-        graded.append({**pick, "won": won, "units": pick["price"] - 1 if won else -1.0,
-                       "clv": close.get("clv")})
-    return graded, skipped
+            unknown.append(pick)
+        elif total == "dnp":
+            voids.append(pick)
+        elif total == pick["point"]:
+            pushes.append(pick)
+        else:
+            won = (total > pick["point"]) == (pick["side"] == "Over")
+            settled.append({**pick, "won": won, "units": pick["price"] - 1 if won else -1.0,
+                            "clv": closes.get(pick["id"], {}).get("clv")})
+    return settled, pushes, voids, unknown
 
 
 def summarise_picks(rows, label_of):
     groups = defaultdict(list)
     for row in rows:
-        groups[label_of(row)].append(row)
+        label = label_of(row)
+        if label is not None:
+            groups[label].append(row)
     table = []
     for label in sorted(groups):
         items = groups[label]
@@ -284,6 +319,35 @@ def summarise_picks(rows, label_of):
             f"{sum(clv) / len(clv) * 100:+.1f}%" if clv else "-",
         ])
     return table
+
+
+def devig_table(games, results):
+    """Score each de-vig method on the sharp books' prices against results."""
+    sharp = set(screen.AGREE_BOOKS) | set(screen.PROP_SHARP_BOOKS)
+    stats = {m: {"n": 0, "brier": 0.0, "long_n": 0, "long_pred": 0.0, "long_hit": 0}
+             for m in screen.DEVIG_METHODS}
+    for game in games:
+        for q in game["quotes"]:
+            if q["b"] not in sharp:
+                continue
+            implied = 1 / q["o"] + 1 / q["u"]
+            if not screen.MIN_BOOK_TOTAL <= implied <= screen.MAX_BOOK_TOTAL:
+                continue
+            total = actual(results, game["event_id"], q["m"], q["p"])
+            if total is None or total == "dnp" or total == q["pt"]:
+                continue
+            over = total > q["pt"]
+            longshot_is_over = q["o"] > q["u"]
+            for method, entry in stats.items():
+                prob_over = screen.devig([q["o"], q["u"]], method)[0]
+                entry["n"] += 1
+                entry["brier"] += (prob_over - over) ** 2
+                # the side priced at +150 or longer
+                if max(q["o"], q["u"]) >= 2.5:
+                    entry["long_n"] += 1
+                    entry["long_pred"] += prob_over if longshot_is_over else 1 - prob_over
+                    entry["long_hit"] += over == longshot_is_over
+    return stats
 
 
 def book_tables(games, results, lean):
@@ -329,24 +393,45 @@ def cmd_report(args):
         return 0
     closes = {c["id"]: c for c in read_jsonl(os.path.join(data_dir, CLOSES))}
     picks = [p for p in read_jsonl(args.log) if p["event_id"] in results]
-    graded, skipped = picks_tables(picks, closes, results)
+    settled, pushes, voids, unknown = picks_tables(picks, closes, results)
+    single = unique_bets(settled)
 
-    print(f"{len(results)} finished games. {len(picks)} logged picks in them, "
-          f"{len(graded)} graded.")
-    for reason, count in skipped.items():
-        print(f"  {count} not graded: {reason}")
+    print(f"{len(results)} finished games, {len(picks)} logged picks in them: "
+          f"{len(settled)} settled, {len(pushes)} pushes, {len(voids)} void "
+          f"(player did not play), {len(unknown)} not gradable.")
+    if unknown:
+        names = sorted({f"{p['description']} ({p['market']})" for p in unknown})
+        print("  Not gradable (player or stat not in the box score): " + ", ".join(names[:25])
+              + (f" and {len(names) - 25} more" if len(names) > 25 else ""))
+    if single:
+        per_player = defaultdict(int)
+        per_game = defaultdict(int)
+        for row in single:
+            per_player[(row["event_id"], row["description"])] += 1
+            per_game[row["event_id"]] += 1
+        print(f"  {len(single)} distinct bets on {len(per_player)} players in {len(per_game)} "
+              f"games; most on one player {max(per_player.values())}, most in one game "
+              f"{max(per_game.values())}. Bets on the same player or game move together, "
+              "so the effective sample is smaller than the count.")
     print()
-    if graded:
+    if single:
         headers = ["Record", "Win rate", "Expected", "Units", "ROI", "Avg CLV"]
-        for title, first, label_of in (
-            ("Flagged picks by trust grade (1 unit each)", "Grade", lambda r: r["grade"]),
-            ("Flagged picks by fair-price source", "Source", lambda r: r["source"]),
-            ("Flagged picks by book bet at", "Book", lambda r: screen.name(r["book"])),
-        ):
-            print_block(title, [first] + headers, summarise_picks(graded, label_of))
+        blocks = [
+            ("Distinct bets by trust grade (1 unit each, best price)", "Grade", single,
+             lambda r: r["grade"]),
+            ("Distinct bets by fair-price source", "Source", single, lambda r: r["source"]),
+            ("Every pick by book bet at", "Book", settled, lambda r: screen.name(r["book"])),
+            ("Distinct bets by sport", "Sport", single, lambda r: r["sport"]),
+        ]
+        if args.factors:
+            blocks += [(title, first, single, label_of) for title, first, label_of in FACTORS]
+        for title, first, rows, label_of in blocks:
+            table = summarise_picks(rows, label_of)
+            if table:
+                print_block(title, [first] + headers, table)
 
-    stats = book_tables([g for g in load_quotes(args.quotes) if g["event_id"] in results],
-                        results, args.lean / 100)
+    games = [g for g in load_quotes(args.quotes) if g["event_id"] in results]
+    stats = book_tables(games, results, args.lean / 100)
     if stats:
         table = []
         for book, e in sorted(stats.items(), key=lambda kv: kv[1]["brier"] / kv[1]["n"]):
@@ -366,10 +451,21 @@ def cmd_report(args):
               "0.25 is what a coin flip scores. 'Right when apart' is how often the result fell\n"
               "on the side the book leaned to. 'Edge over the rest' is positive when the book's\n"
               "price beat the other books' average on those lines.\n")
+
+        methods = devig_table(games, results)
+        table = [[m, str(e["n"]), f"{e['brier'] / e['n']:.4f}", str(e["long_n"]),
+                  pct(e["long_pred"], e["long_n"]), pct(e["long_hit"], e["long_n"])]
+                 for m, e in methods.items() if e["n"]]
+        if table:
+            print_block("De-vig methods on the sharp books' prices (Pinnacle, Circa, FanDuel)",
+                        ["Method", "Lines", "Error score", "Longshot sides (+150 or longer)",
+                         "Predicted to hit", "Actually hit"], table)
+            print("The best method is the one whose 'predicted to hit' is closest to "
+                  "'actually hit'\nwith the lowest error score.\n")
     lines = max((e["n"] for e in stats.values()), default=0)
-    if len(graded) < 300 or lines < 3000:
-        print("Small sample: one night cannot separate a sharp book from a lucky one. "
-              "Read these as a working check, not a verdict.")
+    if len(single) < 300 or lines < 3000:
+        print("Small sample: this cannot yet separate a sharp book from a lucky one, or one "
+              "de-vig method\nfrom another. Read these as a working check, not a verdict.")
     return 0
 
 
@@ -386,6 +482,8 @@ def main(argv=None):
     report.add_argument("--lean", type=float, default=3.0,
                         help="points a book must differ from the rest to count as standing "
                              "apart (default 3.0)")
+    report.add_argument("--factors", action="store_true",
+                        help="also break results down by each trust-score factor")
     report.set_defaults(run=cmd_report)
     args = parser.parse_args(argv)
     return args.run(args)
