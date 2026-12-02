@@ -109,7 +109,13 @@ python3 results.py report                 # grade picks and books
 - `--snapshot` saves every book's over/under price on every prop line (not just
   the flagged ones) to `data/quotes/`, one file per game, replaced on each run.
 - `results.py fetch` reads final box scores from ESPN's public scoreboard data.
-  No key is needed. NBA only for now.
+  No key is needed. It covers NBA, college basketball, NFL and college football.
+- College team names differ between the odds feed and ESPN, so games are
+  matched by closest name on the same date; a game it cannot match confidently
+  is listed and left ungraded.
+- Football box scores only list players with a passing, rushing or receiving
+  line. A listed player's missing stat counts as zero; a player not listed at
+  all is left ungraded, since the box score cannot say whether they played.
 - `results.py report` shows two things:
   - **Flagged picks:** record, units and ROI at 1 unit each, by trust grade,
     fair-price source and book, next to the win rate the fair price expected.

@@ -4,7 +4,8 @@
     python3 results.py fetch     pull final box scores for finished games
     python3 results.py report    win/loss by trust grade, and how each book's prices held up
 
-Box scores come from ESPN's public scoreboard data (no key needed). NBA only for now.
+Box scores come from ESPN's public scoreboard data (no key needed): NBA, college
+basketball, NFL and college football.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import sys
 import unicodedata
 import urllib.request
 from collections import defaultdict
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -26,11 +28,18 @@ import odds_screen as screen
 from clv import CLOSES, print_block, read_jsonl
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports"
-ESPN_PATHS = {"basketball_nba": "basketball/nba"}
+# sport key -> (ESPN path, extra scoreboard query, box score layout)
+ESPN_SPORTS = {
+    "basketball_nba": ("basketball/nba", "", "basketball"),
+    "basketball_ncaab": ("basketball/mens-college-basketball", "&groups=50&limit=500",
+                         "basketball"),
+    "americanfootball_nfl": ("football/nfl", "", "football"),
+    "americanfootball_ncaaf": ("football/college-football", "&groups=80&limit=500", "football"),
+}
 RESULTS = "results.jsonl"
 EASTERN = ZoneInfo("America/New_York")
 
-# Prop market -> box score columns to add up.
+# Prop market -> box score numbers to add up.
 STAT_COLUMNS = {
     "player_points": ["PTS"],
     "player_rebounds": ["REB"],
@@ -42,6 +51,22 @@ STAT_COLUMNS = {
     "player_points_rebounds": ["PTS", "REB"],
     "player_points_assists": ["PTS", "AST"],
     "player_rebounds_assists": ["REB", "AST"],
+    "player_pass_yds": ["pass_yds"],
+    "player_pass_tds": ["pass_td"],
+    "player_pass_completions": ["pass_cmp"],
+    "player_pass_attempts": ["pass_att"],
+    "player_pass_interceptions": ["pass_int"],
+    "player_rush_yds": ["rush_yds"],
+    "player_rush_attempts": ["rush_att"],
+    "player_reception_yds": ["rec_yds"],
+    "player_receptions": ["rec"],
+}
+
+# Football box score category -> {ESPN column: our stat name}
+FOOTBALL_COLUMNS = {
+    "passing": {"YDS": "pass_yds", "TD": "pass_td", "INT": "pass_int"},
+    "rushing": {"YDS": "rush_yds", "CAR": "rush_att"},
+    "receiving": {"YDS": "rec_yds", "REC": "rec"},
 }
 
 
@@ -66,34 +91,96 @@ def load_quotes(directory):
     return games
 
 
-def box_score(sport_key, away, home, start):
-    """{normalised player: {column: number}} for a final game, or None if not final.
+def team_key(team: str) -> str:
+    text = unicodedata.normalize("NFKD", team).encode("ascii", "ignore").decode().lower()
+    text = re.sub(r"[^a-z0-9 ]", " ", text.replace("&", ""))
+    swaps = {"state": "st", "saint": "st", "university": "", "univ": ""}
+    return " ".join(swaps.get(w, w) for w in text.split()).strip()
 
-    Players who did not play are present with an empty dict.
-    """
-    day = start.astimezone(EASTERN).strftime("%Y%m%d")
-    board = espn(f"{ESPN_PATHS[sport_key]}/scoreboard?dates={day}")
+
+def team_score(odds_name: str, espn_team: dict) -> float:
+    """How well an odds-feed team name matches an ESPN team, 0 to 1."""
+    nickname = espn_team.get("name", "")
+    candidates = {espn_team.get("displayName", ""),
+                  f"{espn_team.get('shortDisplayName', '')} {nickname}",
+                  f"{espn_team.get('location', '')} {nickname}",
+                  f"{espn_team.get('abbreviation', '')} {nickname}"}
+    target = team_key(odds_name)
+    return max(SequenceMatcher(None, target, team_key(c)).ratio() for c in candidates)
+
+
+def find_game(board, away, home):
+    """The scoreboard game for these two teams, or None. Names differ between
+    the feeds for colleges ('Miss Valley St' vs 'Mississippi Valley State')."""
+    best, best_score, runner_up = None, 0.0, 0.0
     for game in board.get("events", []):
-        teams = {c["team"]["displayName"] for c in game["competitions"][0]["competitors"]}
-        if teams != {away, home}:
+        teams = [c["team"] for c in game["competitions"][0]["competitors"]]
+        if len(teams) != 2:
             continue
-        if game["status"]["type"]["name"] != "STATUS_FINAL":
-            return None
-        summary = espn(f"{ESPN_PATHS[sport_key]}/summary?event={game['id']}")
-        players = {}
-        for team in summary["boxscore"]["players"]:
-            block = team["statistics"][0]
-            columns = block["labels"]
-            for athlete in block["athletes"]:
-                stats = {}
-                if athlete.get("stats"):
-                    raw = dict(zip(columns, athlete["stats"]))
-                    stats = {c: float(raw[c]) for c in ("PTS", "REB", "AST", "STL", "BLK")
-                             if c in raw}
-                    stats["3PM"] = float(raw["3PT"].split("-")[0])
-                players[norm(athlete["athlete"]["displayName"])] = stats
-        return players
+        scores = [(team_score(away, teams[i]), team_score(home, teams[1 - i])) for i in (0, 1)]
+        low, mean = max((min(pair), sum(pair) / 2) for pair in scores)
+        score = mean if low >= 0.6 else 0.0
+        if score > best_score:
+            best, best_score, runner_up = game, score, best_score
+        elif score > runner_up:
+            runner_up = score
+    if best_score >= 0.8 and best_score - runner_up >= 0.05:
+        return best
     return None
+
+
+def basketball_players(summary):
+    players = {}
+    for team in summary["boxscore"]["players"]:
+        block = team["statistics"][0]
+        for athlete in block["athletes"]:
+            stats = {}
+            if athlete.get("stats"):
+                raw = dict(zip(block["labels"], athlete["stats"]))
+                stats = {c: float(raw[c]) for c in ("PTS", "REB", "AST", "STL", "BLK")
+                         if c in raw}
+                stats["3PM"] = float(raw["3PT"].split("-")[0])
+            players[norm(athlete["athlete"]["displayName"])] = stats
+    return players
+
+
+def football_players(summary):
+    """Only players with a passing, rushing or receiving line appear. Any of
+    those stats a listed player lacks counts as zero."""
+    players = defaultdict(dict)
+    for team in summary["boxscore"]["players"]:
+        for block in team["statistics"]:
+            wanted = FOOTBALL_COLUMNS.get(block["name"])
+            if not wanted:
+                continue
+            for athlete in block["athletes"]:
+                raw = dict(zip(block["labels"], athlete["stats"]))
+                stats = players[norm(athlete["athlete"]["displayName"])]
+                for column, key in wanted.items():
+                    if column in raw:
+                        stats[key] = float(raw[column])
+                if block["name"] == "passing" and "/" in raw.get("C/ATT", ""):
+                    done, tried = raw["C/ATT"].split("/")
+                    stats["pass_cmp"], stats["pass_att"] = float(done), float(tried)
+    return dict(players)
+
+
+def box_score(sport_key, away, home, start):
+    """{normalised player: {stat: number}} for a final game, or a reason string.
+
+    Basketball players who did not play are present with an empty dict.
+    """
+    path, extra, layout = ESPN_SPORTS[sport_key]
+    day = start.astimezone(EASTERN).strftime("%Y%m%d")
+    game = find_game(espn(f"{path}/scoreboard?dates={day}{extra}"), away, home)
+    if game is None:
+        return "no match"
+    if game["status"]["type"]["name"] != "STATUS_FINAL":
+        return "not final"
+    summary = espn(f"{path}/summary?event={game['id']}")
+    if not summary.get("boxscore", {}).get("players"):
+        return "no box score"
+    return basketball_players(summary) if layout == "basketball" else football_players(summary)
 
 
 def cmd_fetch(args):
@@ -110,26 +197,36 @@ def cmd_fetch(args):
         games[game["event_id"]] = (game["sport_key"], game["away"], game["home"], game["start"])
 
     fetched = pending = unsupported = 0
+    problems = []
     with open(results_path, "a", encoding="utf-8") as handle:
         for event_id, (sport_key, away, home, start_text) in games.items():
             if event_id in done:
                 continue
             start = screen.parse_time(start_text)
-            if sport_key not in ESPN_PATHS:
+            if sport_key not in ESPN_SPORTS:
                 unsupported += 1
                 continue
-            if now < start + timedelta(hours=2):
+            hours = 3.5 if "football" in sport_key else 2
+            if now < start + timedelta(hours=hours):
                 pending += 1
                 continue
             players = box_score(sport_key, away, home, start)
-            if players is None:
+            if players == "not final":
                 pending += 1
                 continue
-            handle.write(json.dumps({"event_id": event_id, "game": f"{away} @ {home}",
-                                     "start": start_text, "players": players}) + "\n")
+            if isinstance(players, str):
+                problems.append(f"{away} @ {home}: {players}")
+                continue
+            handle.write(json.dumps({"event_id": event_id, "sport_key": sport_key,
+                                     "game": f"{away} @ {home}", "start": start_text,
+                                     "players": players}) + "\n")
             fetched += 1
     print(f"Fetched {fetched} final box scores; {pending} games not final yet; "
           f"{unsupported} in sports without box score support.")
+    if problems:
+        print(f"{len(problems)} games could not be graded:")
+        for line in problems:
+            print("  " + line)
     return 0
 
 
@@ -143,7 +240,7 @@ def actual(results, event_id, market, player):
         return None
     if not stats:
         return "dnp"
-    return sum(stats[c] for c in STAT_COLUMNS[market])
+    return sum(stats.get(c, 0.0) for c in STAT_COLUMNS[market])
 
 
 def pct(part, whole):
