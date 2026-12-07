@@ -39,6 +39,7 @@
   <button data-t="spread">Spread to win %</button>
   <button data-t="sgp">SGP pricer</button>
   <button data-t="sum">Sum of lines</button>
+  <button data-t="prob">Any-of / Teaser / 2-pt</button>
 </div>
 
 <!-- LIVE -->
@@ -114,6 +115,36 @@
     <div class="note">Rule: use the median to set one 50/50 line, but use means when summing, because means add and medians do not. If each distribution is right-skewed (mean above median), the sum of the median lines is too low, and bettors take the Over. Set the gap from your own distribution (for example mean minus median of each game total).</div>
   </div>
   <div class="card"><div class="scroll"><table id="uout"></table></div></div>
+</div>
+
+<!-- PROB -->
+<div class="pane" id="prob">
+  <div class="card">
+    <h2>1. Any of several outcomes (like "will any last-place team win its division?")</h2>
+    <div class="row">
+      <div class="f"><label>Events (e.g. 8x+900 or 10%, 12%)</label><input id="aoe" value="8x+900"></div>
+      <div class="f"><label>Margin %</label><input id="aom" value="6"></div>
+    </div>
+    <div class="scroll"><table id="aoout"></table></div>
+    <div class="note">P(none) = product of (1 minus each probability). P(any) = 1 minus that. +900 is a 10% chance (100 / 1000), not 5%. Do not multiply the probabilities together: that is "all of them happen".</div>
+  </div>
+  <div class="card">
+    <h2>2. Teaser value (e.g. Wong teaser)</h2>
+    <div class="row">
+      <div class="f"><label>True win prob per leg (e.g. -300, 75%)</label><input id="tl" value="-300, -300"></div>
+      <div class="f"><label>Teaser payout (American)</label><input id="tp" value="-110"></div>
+    </div>
+    <div class="scroll"><table id="tout"></table></div>
+    <div class="note">Wong teaser: 6-point or 7-point teasers of favorites of about -7.5 to -8.5 down to -1.5 / -0.5 cross both key numbers (3 and 7). Compare the true joint win probability with the break-even probability of the fixed payout. At -110 the break-even for a 2-team teaser is 52.4%. Two -300 legs win 56.25% of the time, which is an edge of about 7% of the stake.</div>
+  </div>
+  <div class="card">
+    <h2>3. Two-point conversion (down 8 after a TD, will score again)</h2>
+    <div class="row">
+      <div class="f"><label>Chance of converting 2 pts %</label><input id="tpp" value="40"></div>
+    </div>
+    <div class="scroll"><table id="tpout"></table></div>
+    <div class="note">Going for 2 first: win in regulation = p, go to OT = (1-p)p, lose = (1-p)^2. Kicking: down 7, tie after the next TD, so 100% OT (50% win). Do not add win + OT and compare to 50%. Split OT in half instead: win expectancy = p + 0.5(1-p)p. Break-even is p = (3 - sqrt(5))/2 = 38.2%.</div>
+  </div>
 </div>
 </div>
 
@@ -238,6 +269,68 @@ document.getElementById("lsport").addEventListener("change",()=>{
 ["ssp","ssd","sov"].forEach(id=>document.getElementById(id).addEventListener("input",runSpread));
 ["p1","p2","rho","lv","sm","cur"].forEach(id=>document.getElementById(id).addEventListener("input",runSgp));
 ["lines","gap"].forEach(id=>document.getElementById(id).addEventListener("input",runSum));
+
+// ---- any-of / teaser / two-point ----
+function tokProb(t){
+  t=String(t).trim(); if(!t) return NaN;
+  if(t.endsWith("%")) return parseFloat(t)/100;
+  const v=parseFloat(t.replace("+","")); if(isNaN(v)) return NaN;
+  if(Math.abs(v)>=100) return amToProb(v);
+  if(v>0&&v<1) return v;
+  if(v>=1&&v<100) return v/100;
+  return NaN;
+}
+function parseList(str){
+  const out=[];
+  String(str).split(",").forEach(part=>{
+    const m=part.trim().match(/^(\d+)\s*x\s*(.+)$/i);
+    if(m){const p=tokProb(m[2]);for(let i=0;i<parseInt(m[1]);i++)out.push(p);}
+    else out.push(tokProb(part));
+  });
+  return out;
+}
+function anyOf(ps){const none=ps.reduce((a,p)=>a*(1-p),1);return {none,any:1-none};}
+function runProb(){
+  const ps=parseList(document.getElementById("aoe").value), m=num("aom")/100;
+  if(ps.length===0||ps.some(isNaN)||isNaN(m)){document.getElementById("aoout").innerHTML="<tr><td>Check inputs.</td></tr>";}
+  else{
+    const r=anyOf(ps), k=1+m;
+    document.getElementById("aoout").innerHTML=
+     `<tr><th></th><th>Probability</th><th>Fair price</th><th>Price at ${(m*100).toFixed(1)}%</th></tr>
+      <tr><td>Yes (any happens)</td><td>${(r.any*100).toFixed(2)}%</td><td>${probToAm(r.any)}</td><td class="big">${probToAm(Math.min(r.any*k,.995))}</td></tr>
+      <tr><td>No (none happens)</td><td>${(r.none*100).toFixed(2)}%</td><td>${probToAm(r.none)}</td><td class="big">${probToAm(Math.min(r.none*k,.995))}</td></tr>`;
+  }
+  // teaser
+  const legs=parseList(document.getElementById("tl").value), pay=parseAm(document.getElementById("tp").value);
+  if(legs.length===0||legs.some(isNaN)||isNaN(pay)){document.getElementById("tout").innerHTML="<tr><td>Check inputs.</td></tr>";}
+  else{
+    const joint=legs.reduce((a,p)=>a*p,1), be=amToProb(pay), win=pay<0?100/(-pay):pay/100;
+    const ev=joint*win-(1-joint);
+    document.getElementById("tout").innerHTML=
+     `<tr><th>Item</th><th>Value</th></tr>
+      <tr><td>True joint win probability</td><td>${(joint*100).toFixed(2)}%</td></tr>
+      <tr><td>Break-even probability at ${pay>0?"+":""}${pay}</td><td>${(be*100).toFixed(2)}%</td></tr>
+      <tr><td>Edge (joint minus break-even)</td><td>${((joint-be)*100).toFixed(2)} pts</td></tr>
+      <tr><td>Expected value per 1 staked</td><td class="big">${(ev*100).toFixed(2)}%</td></tr>
+      <tr><td>Fair parlay price (decimal)</td><td>${(1/joint).toFixed(3)} (${probToAm(joint)})</td></tr>`;
+  }
+  // two-point
+  const q=num("tpp")/100;
+  if(isNaN(q)||q<=0||q>=1){document.getElementById("tpout").innerHTML="<tr><td>Enter 0-100.</td></tr>";}
+  else{
+    const w=q,ot=(1-q)*q,l=(1-q)*(1-q), we=w+0.5*ot, be=(3-Math.sqrt(5))/2;
+    document.getElementById("tpout").innerHTML=
+     `<tr><th>Item</th><th>Value</th></tr>
+      <tr><td>Win in regulation</td><td>${(w*100).toFixed(1)}%</td></tr>
+      <tr><td>Go to overtime</td><td>${(ot*100).toFixed(1)}%</td></tr>
+      <tr><td>Lose in regulation</td><td>${(l*100).toFixed(1)}%</td></tr>
+      <tr><td>Win expectancy (OT split 50/50)</td><td class="big">${(we*100).toFixed(1)}%</td></tr>
+      <tr><td>Kicking win expectancy</td><td>50.0%</td></tr>
+      <tr><td>Verdict</td><td>${we>0.5?"Go for 2":"Kick"} (break-even ${(be*100).toFixed(1)}%)</td></tr>`;
+  }
+}
+['aoe','aom','tl','tp','tpp'].forEach(id=>document.getElementById(id).addEventListener("input",runProb));
+runProb();
 runLive();runSpread();runSgp();runSum();
 </script>
 </body>

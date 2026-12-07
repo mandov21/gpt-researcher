@@ -35,3 +35,25 @@ Source: first-round Zoom interview with the head of the origination team (name u
 ## Tools in this repo
 - `odds_calculator.html`: converts odds formats and solves the missing side at 4%, 6%, 8% take (and a custom take), or prices both sides from a probability.
 - `trading_toolkit.html`: live pricing (period scoring shares, manual adjustments), spread to win % with calibrated SD, SGP pricer (independence baseline, correlation, margin), and a sum-of-lines tool (mean vs median).
+
+## Second interview (Monday, with the director of sportsbook BI and R&D)
+Interviewer: Charlie Limford (name spelling uncertain in transcript), director of sportsbook Business Intelligence and R&D at Hard Rock Digital, British, long career in sports betting (William Hill ticket writer, Kambi, US sports trader at a French bookmaker). Not in the hiring line: he sends notes to the origination head and the talent partner. His stated approach: forms his own view from first principles, did not ask about the first interview. Asked up front whether you would use AI during the interview, and said he has anti-AI questions. Offered American odds. Questions were NFL-framed with maths.
+
+### Questions and correct answers
+1. **Wong teaser.** Two-team 7-point teasers at a fixed -110, teasing two 7.5-point favorites to -0.5, cross both key numbers (3 and 7). True ML about -300 each, so the joint win probability is 0.75 x 0.75 = 56.25%. A fixed -110 payout needs only 52.38%. Edge about 3.9 points, EV about +7.4% per unit. Compare the teaser with the equivalent money-line parlay.
+2. **Two-point conversion, down 8 after a TD (will score again).** Win in regulation p, OT (1-p)p, lose (1-p)^2. At 50%: 50/25/25. At 40%: 40/24/36. Kicking means 100% OT (50% win). Win expectancy of going for 2 = p + 0.5(1-p)p. Break-even p = (3 - sqrt 5)/2 = 38.2%. Mistake to avoid: adding win + OT and calling anything above 50% good.
+3. **Any of 8 last-place teams (each +900) wins its division.** +900 = 10%. P(none) = 0.9^8 = 43.05%, P(yes) = 56.95%. At 6%: Yes about -153, No about +119. Do not use 0.1^8 (that is all eight winning). Do not price Yes at +900 (that is one team).
+
+### How it went (my read)
+- Strengths: calm, honest about not knowing, good rapport, asked about growth path.
+- Weaknesses: unfamiliar with Wong teasers, needed hints on all three questions, summed win + OT for the two-point question, and started the any-of question with the wrong approach.
+- Integrity point: the interviewer asked about AI use and was told none during the interview. Do not use an assistant during a live assessment if that is what you said.
+
+### What he told you about the team and the path
+- Hard Rock's goal is to be the number one sportsbook in the world, by leading the market with proprietary models instead of just taking provider feeds (Sportradar, Genius). Florida exclusivity funds the long game. Headcount grew from about 650 to about 1,400 in 2.5 years.
+- Origination ladder: traders watch games and sharp flow and feed back what the models miss; a middle layer builds rule-based interim triggers (for example automatic limit cuts, wider spreads or shading when conditions like garbage time or a position player pitching are met); the quant team owns the models. Growth paths: sport specialist, technical/coding middle layer, or quant. Sideways moves into trading, R&D or BI are common.
+- Lead-oriented angle to use next time: your BI and technical background, and building simple automatic triggers.
+
+### Next steps
+- If you hear nothing by midday Eastern on Friday, nudge the talent partner or the hiring manager.
+- Send a short thank-you naming one specific thing from the conversation.
